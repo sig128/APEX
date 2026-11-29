@@ -17,10 +17,58 @@ import { useCredits, useCost, refreshCredits, CreditsLine } from '../ui/Credits.
 
 // The parlay builder: a risk profile, a leg count and a target price in; parlays from the board
 // that fit, each played out in the simulation. Swapping a leg re-runs the free quick simulation.
+//
+// One tap is one run: it waits out a server that's still loading the players' games (no credit
+// until a parlay comes back), tries once more if the connection drops (same key, so never charged
+// twice), and its answer is brought up where it can be seen, on the page or in the Tools sheet.
 
 const newKey = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 const isDaily = (sport) => sportInfo(sport).calendar === 'day'
 const openGame = (g) => g?.status?.state === 'pre' && Date.parse(g.date) - Date.now() > 5 * 60_000
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const reduced = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+// the same request again within five minutes is the same parlay (the server keeps it that long),
+// so it goes with the same key and isn't charged again
+const SAME_FOR = 5 * 60_000
+const sigOf = (b) => JSON.stringify([b.risk, b.legs, b.target, b.gameId || null, [...(b.keep || [])].sort(), [...(b.avoid || [])].sort()])
+const namesOf = (list) => {
+  const n = list.map((x) => x.name)
+  if (n.length > 4) return `${n.slice(0, 3).join(', ')} and ${n.length - 3} more`
+  return n.length <= 2 ? n.join(' and ') : `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`
+}
+
+/** The box that scrolls around el (the Tools sheet), or null when it's the page. */
+function scrollerOf(el) {
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p
+  }
+  return null
+}
+
+/**
+ * Brings the answer up to the top: in the Tools sheet (under its title bar) or on the page (under
+ * the header). The answer's box is kept at least a screen tall so a short one (still building,
+ * nothing fits) can come all the way up instead of stopping at the bottom of the scroll.
+ */
+function bringUp(el) {
+  if (!el) return
+  const behavior = reduced() ? 'auto' : 'smooth'
+  const box = scrollerOf(el)
+  if (box) {
+    // a title bar stuck to the top of the sheet covers that much of it
+    const bar = [...box.children].find((c) => getComputedStyle(c).position === 'sticky')
+    const cover = bar ? bar.getBoundingClientRect().height : 0
+    el.style.minHeight = `${Math.max(0, box.clientHeight - cover - 24)}px`
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top - cover
+    if (top < 0 || top > (box.clientHeight - cover) * 0.3) box.scrollTo({ top: Math.max(0, box.scrollTop + top - 12), behavior })
+    return
+  }
+  const header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header')) || 64
+  el.style.minHeight = `${Math.max(0, window.innerHeight - header - 24)}px`
+  const top = el.getBoundingClientRect().top
+  if (top < header || top > window.innerHeight * 0.3) el.scrollIntoView({ behavior, block: 'start' })
+}
 
 export function BuilderPage() {
   useTitle('Parlay builder')
@@ -51,8 +99,15 @@ function Builder() {
   const [other, setOther] = useState('')
   const [gameId, setGameId] = useState('')
   const [keepSlip, setKeepSlip] = useState(false)
-  const [state, setState] = useState({ busy: false, err: null, out: null })
+  // busy: a run is going; phase 'warming' while the server loads the players' games (have/wanted)
+  const [state, setState] = useState({ busy: false, phase: null, warm: null, err: null, out: null })
+  // "build again without these": the players left out so far, and the parlay to go back to
+  const [left, setLeft] = useState([])
+  const [back, setBack] = useState(null)
+  const [reveal, setReveal] = useState(0)
   const outRef = useRef(null)
+  const runId = useRef(0)
+  const keys = useRef(new Map())
   const credits = useCredits()
   const cost = useCost('build')
 
@@ -66,6 +121,12 @@ function Builder() {
     if (chips.length && !other) setTarget(chips[Math.min(1, chips.length - 1)])
     // a new profile or leg count: back to that pair's default, unless a price was typed
   }, [risk, legs, chips.join(',')])
+  // the working panel, then the answer, brought up once they're on screen
+  useEffect(() => {
+    if (reveal) bringUp(outRef.current)
+  }, [reveal])
+  useEffect(() => () => void (runId.current += 1), [])
+
   const typed = parseOdds(other)
   const typedOk = typed != null && typed >= 100
   const goal = other ? (typedOk ? typed : null) : target
@@ -75,22 +136,103 @@ function Builder() {
   const canKeep = mine.length > 0 && mine.length < legs
   const keep = keepSlip && canKeep ? mine.map((l) => l.id) : []
 
-  const run = async (avoid = []) => {
-    setState({ busy: true, err: null, out: state.out })
-    try {
-      const out = await api(`${apiOf(sport)}/build`, { method: 'POST', body: { risk, legs, target: goal, gameId: gameId || null, keep, avoid, runKey: newKey() } })
-      setState({ busy: false, err: null, out })
-      // on a phone the results land under the controls: bring them up
-      requestAnimationFrame(() => {
-        const el = outRef.current
-        if (el && el.getBoundingClientRect().top > window.innerHeight * 0.35) el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
-      })
-    } catch (err) {
-      setState({ busy: false, err, out: null })
+  /** A target that profile reaches with that many legs: the one typed, else that pair's default. */
+  const targetFor = (k, n) => {
+    if (other && typedOk) return typed
+    const t = profiles?.find((p) => p.key === k)?.targets?.[n] || []
+    return t.length ? t[Math.min(1, t.length - 1)] : goal
+  }
+
+  const run = async (req) => {
+    const body = { risk: req.risk, legs: req.legs, target: req.target, gameId: req.gameId || null, keep: req.keep || [], avoid: req.avoid || [] }
+    const sig = sigOf(body)
+    const seen = keys.current.get(sig)
+    const runKey = seen && Date.now() - seen.at < SAME_FOR ? seen.key : newKey()
+    const id = ++runId.current
+    setState((s) => ({ ...s, busy: true, phase: 'building', warm: null, err: null, req: body }))
+    setReveal((n) => n + 1)
+    let net = 0
+    let slow = 0
+    for (let warmTries = 0; ; ) {
+      try {
+        const out = await api(`${apiOf(sport)}/build`, { method: 'POST', body: { ...body, runKey } })
+        if (id !== runId.current) return
+        if (out?.builds?.length) keys.current.set(sig, { key: runKey, at: seen && seen.key === runKey ? seen.at : Date.now() })
+        setState({ busy: false, phase: null, warm: null, err: null, out, req: null })
+        setReveal((n) => n + 1)
+        break
+      } catch (err) {
+        if (id !== runId.current) return
+        // a server still loading this week's games: wait and ask again (nothing is charged)
+        if (err.code === 'warming' && warmTries < 30) {
+          warmTries++
+          setState((s) => ({ ...s, phase: 'warming', warm: { have: err.body?.have ?? null, wanted: err.body?.wanted ?? null } }))
+          await sleep(Math.min(5, Math.max(1, Number(err.body?.retryAfter) || 2)) * 1000)
+          if (id !== runId.current) return
+          continue
+        }
+        // the connection dropped or the server hiccuped: once more with the same key (never charged twice)
+        if ((err.status === 0 || err.status === 502 || err.status === 504) && net < 1) {
+          net++
+          await sleep(1500)
+          if (id !== runId.current) return
+          continue
+        }
+        // too many builds too fast: wait the few seconds and go
+        if (err.status === 429 && slow < 2) {
+          slow++
+          setState((s) => ({ ...s, phase: 'slow' }))
+          await sleep(Math.min(10, Math.max(1, Number(err.body?.retryAfter || err.retryAfter) || 5)) * 1000)
+          if (id !== runId.current) return
+          continue
+        }
+        setState((s) => ({ ...s, busy: false, phase: null, warm: null, err: Object.assign(err, { req }) }))
+        setReveal((n) => n + 1)
+        break
+      }
     }
     refreshCredits()
   }
+
+  // the controls as they are now: a fresh build, nobody left out
+  const buildNow = () => {
+    setLeft([])
+    setBack(null)
+    run({ risk, legs, target: goal, gameId, keep })
+  }
+  // the same parlay settings, these players left out too (they add up, build after build)
+  const again = (legsOut) => {
+    const req = state.out?.request
+    if (!req) return
+    const add = legsOut.filter((l) => !left.some((x) => x.id === l.id)).map((l) => ({ id: l.id, name: l.short || l.name }))
+    const next = [...left, ...add]
+    setBack({ out: state.out, left })
+    setLeft(next)
+    run({ ...req, avoid: next.map((x) => x.id) })
+  }
+  // a way out of "nothing fits": the controls move to match, and it builds
+  const retry = (change) => {
+    const req = { ...(state.out?.request || { risk, legs, target: goal, gameId, keep }), ...change }
+    if (change.risk) setRisk(change.risk)
+    if (change.legs) setLegs(change.legs)
+    if ('gameId' in change) setGameId(change.gameId || '')
+    if (!('avoid' in change)) req.avoid = left.map((x) => x.id)
+    else {
+      setLeft([])
+      setBack(null)
+    }
+    run(req)
+  }
+  const goBack = () => {
+    if (!back) return
+    setState({ busy: false, phase: null, warm: null, err: null, out: back.out, req: null })
+    setLeft(back.left)
+    setBack(null)
+    setReveal((n) => n + 1)
+  }
   const broke = credits && !credits.unlimited && cost != null && credits.left < cost
+  const out = state.out
+  const leftNow = out?.request?.avoid?.length ? left.filter((x) => out.request.avoid.includes(x.id)) : []
 
   return (
     <div className="bld">
@@ -176,37 +318,48 @@ function Builder() {
           </label>
         )}
 
-        <button type="button" className="btn btn--lime bld__go" onClick={() => run()} disabled={state.busy || !P || goal == null || broke}>
-          {state.busy ? 'Building' : `Build my parlay${cost != null && credits && !credits.unlimited ? ` (${plural(cost, 'credit')})` : ''}`}
+        <button type="button" className="btn btn--lime bld__go" onClick={buildNow} disabled={state.busy || !P || goal == null || broke}>
+          {state.busy ? 'Building…' : `Build my parlay${cost != null && credits && !credits.unlimited ? ` (${plural(cost, 'credit')})` : ''}`}
         </button>
-        <CreditsLine c={credits} cost={cost} />
+        <CreditsLine c={credits} cost={cost} when="only when a parlay comes back" />
       </section>
 
       <section className="bld__out" ref={outRef} aria-live="polite" aria-busy={state.busy}>
-        {state.err && <ErrorBox error={state.err} />}
-        {!state.out && !state.err && <HowItWorks busy={state.busy} />}
-        {state.out && (
-          <Results
-            key={state.out.at}
-            out={state.out}
-            sport={sport}
-            onAgain={(avoid) => run(avoid)}
-            busy={state.busy}
-            onSim={(cards) => {
-              importLegs(cards)
-              nav('/tools/sim')
-            }}
-          />
+        {state.busy ? (
+          <Working phase={state.phase} warm={state.warm} left={state.req?.avoid?.length ? left.filter((x) => state.req.avoid.includes(x.id)) : []} />
+        ) : (
+          <>
+            {state.err && <ErrorBox error={state.err} onRetry={state.err.req && !['credits_out', 'upgrade', 'signin'].includes(state.err.code) ? () => run(state.err.req) : null} />}
+            {!out && !state.err && <HowItWorks />}
+            {out && (
+              <Results
+                key={out.at}
+                out={out}
+                sport={sport}
+                left={leftNow}
+                back={Boolean(back)}
+                profiles={profiles}
+                onAgain={again}
+                onRetry={retry}
+                onBack={goBack}
+                targetFor={targetFor}
+                onSim={(cards) => {
+                  importLegs(cards)
+                  nav('/tools/sim')
+                }}
+              />
+            )}
+          </>
         )}
       </section>
     </div>
   )
 }
 
-function HowItWorks({ busy }) {
+function HowItWorks() {
   return (
-    <div className={`bld__how${busy ? ' is-busy' : ''}`}>
-      <p className="bld__how-h">{busy ? 'Looking across the board…' : 'What it does'}</p>
+    <div className="bld__how">
+      <p className="bld__how-h">What it does</p>
       <ul>
         <li>Screens every prop that hasn’t started for your risk level: the chance each leg needs, enough games behind it, a steady role, and nobody doubtful or out.</li>
         <li>Searches combinations of that size near your price, with one leg per player and no two legs that pull against each other. Legs with the most behind them win.</li>
@@ -216,27 +369,88 @@ function HowItWorks({ busy }) {
   )
 }
 
-function Results({ out, sport, onAgain, onSim, busy }) {
+/** While a run is going: what it's doing, and (on a server just woken up) how far the loading is. */
+function Working({ phase, warm, left }) {
+  const share = warm?.wanted ? Math.min(1, (warm.have || 0) / warm.wanted) : null
+  return (
+    <div className={`bld__work${phase === 'warming' ? ' is-warming' : ''}`} role="status">
+      <p className="bld__how-h">{phase === 'warming' ? 'Loading this week’s games first' : left.length ? `Building again without ${namesOf(left)}` : 'Building your parlay'}</p>
+      {phase === 'warming' ? (
+        <>
+          <div className="bld__meter" role="progressbar" aria-label="Players loaded" aria-valuemin={0} aria-valuemax={warm?.wanted || 100} aria-valuenow={warm?.have ?? undefined}>
+            <span style={{ width: `${Math.round((share ?? 0.08) * 100)}%` }} />
+          </div>
+          <p className="muted small">
+            {warm?.wanted ? `${(warm.have || 0).toLocaleString()} of ${warm.wanted.toLocaleString()} players’ games in. ` : ''}Every leg is screened on the games behind it, so the builder waits for all of them. It keeps going on its own, and no credit is used until your parlay is ready.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="bld__meter is-sweep" aria-hidden="true">
+            <span />
+          </div>
+          <p className="muted small">{phase === 'slow' ? 'A few seconds between builds. It starts on its own.' : 'Screening every prop that hasn’t started, then playing the best few parlays out 20,000 times.'}</p>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Nothing fits: why, what was looked at, and the quickest ways to something that does. */
+function NoFit({ out, left, back, profiles, onRetry, onBack, targetFor }) {
+  const q = out.request
+  const ways = []
+  const prof = (k) => profiles?.find((p) => p.key === k)
+  if (back) ways.push({ k: 'back', label: 'Show the last parlay', go: onBack })
+  if (left.length) ways.push({ k: 'allow', label: `Let ${left.length === 1 ? left[0].name : `those ${left.length} players`} back in`, go: () => onRetry({ avoid: [] }) })
+  if (q.risk === 'safe' && prof('balanced')) {
+    const B = prof('balanced')
+    const n = Math.min(B.legs.max, Math.max(B.legs.min, q.legs))
+    ways.push({ k: 'balanced', label: 'Try Balanced', go: () => onRetry({ risk: 'balanced', legs: n, target: targetFor('balanced', n) }) })
+  }
+  const P = prof(q.risk)
+  if (P && q.legs > P.legs.min) ways.push({ k: 'fewer', label: `Try ${q.legs - 1} legs`, go: () => onRetry({ legs: q.legs - 1, target: targetFor(q.risk, q.legs - 1) }) })
+  if (q.gameId) ways.push({ k: 'all', label: 'All games', go: () => onRetry({ gameId: null }) })
+  const free = out.credits && !out.credits.free && !out.credits.charged
+  return (
+    <div className="bld__none">
+      <p className="bld__none-h">{left.length ? 'Nothing else fits' : 'Nothing fits that'}</p>
+      <p>{out.reason}</p>
+      {out.funnel && (
+        <p className="muted small">
+          {out.funnel.scanned.toLocaleString()} props looked at, {out.funnel.eligible.toLocaleString()} passed the {q.risk} screen.{free ? ' No credit was used.' : ''}
+        </p>
+      )}
+      {ways.length > 0 && (
+        <div className="bld__ways">
+          {ways.slice(0, 4).map((w, i) => (
+            <button key={w.k} type="button" className={`btn ${i === 0 ? 'btn--lime' : 'btn--quiet'} btn--s`} onClick={w.go}>
+              {w.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Results({ out, sport, left, back, profiles, onAgain, onRetry, onBack, targetFor, onSim }) {
   const [i, setI] = useState(0)
   // swapped legs per option, re-simulated with the free quick run
   const [edits, setEdits] = useState({})
   const builds = out.builds || []
-  if (!builds.length) {
-    return (
-      <div className="bld__none">
-        <p className="bld__none-h">Nothing fits that</p>
-        <p>{out.reason}</p>
-        {out.funnel && (
-          <p className="muted small">
-            {out.funnel.scanned.toLocaleString()} props looked at, {out.funnel.eligible.toLocaleString()} passed the screen. {out.credits?.refunded ? 'Your credit went back.' : ''}
-          </p>
-        )}
-      </div>
-    )
-  }
+  if (!builds.length) return <NoFit out={out} left={left} back={back} profiles={profiles} onRetry={onRetry} onBack={onBack} targetFor={targetFor} />
   const b = builds[Math.min(i, builds.length - 1)]
   return (
     <div className="bld__results">
+      {left.length > 0 && (
+        <p className="bld__left">
+          Without {namesOf(left)}.{' '}
+          <button type="button" className="linkish" onClick={() => onRetry({ avoid: [] })}>
+            Let them back in
+          </button>
+        </p>
+      )}
       {out.reason && <p className="bld__off">{out.reason}</p>}
       {builds.length > 1 && (
         <div className="opts" role="tablist" aria-label="Options">
@@ -253,7 +467,7 @@ function Results({ out, sport, onAgain, onSim, busy }) {
           })}
         </div>
       )}
-      <BuildTicket key={b.id} b={b} edit={edits[b.id]} setEdit={(e) => setEdits((m) => ({ ...m, [b.id]: typeof e === 'function' ? e(m[b.id]) : e }))} out={out} sport={sport} n={i} onAgain={onAgain} onSim={onSim} busy={busy} />
+      <BuildTicket key={b.id} b={b} edit={edits[b.id]} setEdit={(e) => setEdits((m) => ({ ...m, [b.id]: typeof e === 'function' ? e(m[b.id]) : e }))} out={out} sport={sport} n={i} onAgain={onAgain} onSim={onSim} />
       <p className="muted small bld__fine">
         {out.funnel.scanned.toLocaleString()} props looked at, {out.funnel.eligible.toLocaleString()} passed the {out.request.risk} screen.
         {out.mode === 'fair' ? ' No sportsbook prices are posted for these, so the price shown is the fair one: the parlay is worth it at that price or longer.' : ' Prices are the best posted for each leg.'}
@@ -263,7 +477,7 @@ function Results({ out, sport, onAgain, onSim, busy }) {
   )
 }
 
-function BuildTicket({ b, edit, setEdit, out, sport, n, onAgain, onSim, busy }) {
+function BuildTicket({ b, edit, setEdit, out, sport, n, onAgain, onSim }) {
   const [open, setOpen] = useState(null)
   const [sending, setSending] = useState(false)
   const legs = edit?.legs || b.legs
@@ -482,8 +696,8 @@ function BuildTicket({ b, edit, setEdit, out, sport, n, onAgain, onSim, busy }) 
         <button type="button" className="btn btn--quiet" onClick={() => onSim(legs)}>
           Simulate it in detail
         </button>
-        <button type="button" className="btn btn--quiet" onClick={() => onAgain(legs.filter((l) => !l.kept).map((l) => l.id))} disabled={busy}>
-          Build again without these
+        <button type="button" className="btn btn--quiet" onClick={() => onAgain(legs.filter((l) => !l.kept))} disabled={edit?.busy || legs.every((l) => l.kept)}>
+          Build again without these players
         </button>
       </div>
       <SendToBook open={sending} onClose={() => setSending(false)} legs={legs} p={chance} title="Send this parlay to a sportsbook" />

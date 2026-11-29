@@ -23,13 +23,13 @@ export function useCost(action) {
 }
 
 /** One line: what's left, and when it resets. Says so when it's running low or out. */
-export function CreditsLine({ c, cost }) {
+export function CreditsLine({ c, cost, when = '' }) {
   if (!c) return null
   if (c.unlimited) return <p className="credits-line">Credits aren’t counted for your account.</p>
   return (
     <p className={`credits-line${c.warn ? ` is-${c.warn}` : ''}`}>
       <b className="num">{c.left}</b> {c.left === 1 ? 'credit' : 'credits'} left
-      {cost != null && <span>{cost > c.left ? `, this needs ${cost}` : `, this uses ${cost}`}</span>}
+      {cost != null && <span>{cost > c.left ? `, this needs ${cost}` : `, this uses ${cost}${when ? ` ${when}` : ''}`}</span>}.
       <span className="credits-line__muted">
         {' '}
         Monthly credits reset {day(c.resetsAt)}

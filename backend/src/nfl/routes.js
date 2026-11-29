@@ -317,6 +317,8 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
   // played out in the simulation, with other legs that fit for every slot. Members, a credit a
   // build (no charge when nothing fits). Swapping a leg is re-checked with the free quick sim.
   const buildLimiter = createLimiter({ burst: 6, perSec: 1 / 5 })
+  // how long a build waits for a fresh instance to load the players' games before asking for a retry
+  const BUILD_WARM_MS = envInt('APEX_BUILD_WARM_MS', 12_000, { min: 0, max: 45_000 })
   r.get('/build/profiles', { tier: 'free', cache: C(600) }, () => ({ sport: home, profiles: profilesView(), legs: LEG_RANGE, target: TARGET_RANGE }))
   r.post('/build', { tier: t('build') }, async (ctx) => {
     ctx.cache = null
@@ -325,28 +327,32 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
     const q = readRequest(ctx.req.body || {})
     if (q.error) throw new ApiError(400, 'bad_build', q.error)
     if (q.keep.some((id) => !parsePropId(id)) || q.avoid.some((id) => !parsePropId(id))) throw new ApiError(400, 'bad_prop', 'One of those legs isn’t a prop id.')
-    const lim = buildLimiter.take(m.user?.uid || clientIp(ctx.req))
-    if (!lim.ok) throw new ApiError(429, 'rate', 'A few seconds between builds, please.', { retryAfter: lim.retryAfter })
     // one charge per tap: a retry or a double tap with the same key is free
     const runKey = /^[A-Za-z0-9_-]{8,40}$/.test(String(ctx.req.body?.runKey || '')) ? String(ctx.req.body.runKey) : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     const key = `build:${runKey}`
-    const charge = credits ? await credits.spend(m.user, 'build', { key }) : null
+    // someone out of credits hears it now, not after the wait below (nothing is taken here)
+    const pre = credits?.check ? await credits.check(m.user, 'build', { key }) : null
+    // A fresh server instance has only some of the players' games loaded, and every leg is screened
+    // on the games behind it (Safe wants 8): built on half a board, Safe finds nothing and the rest
+    // build from a few props. So those load first; a board still loading builds nothing and costs
+    // nothing, and the page asks again in a moment (each ask moves the loading on).
+    let ready = engine.readiness ? engine.readiness() : null
+    if (ready && !ready.ready && engine.warmLogs && BUILD_WARM_MS) ready = await engine.warmLogs(BUILD_WARM_MS)
+    if (ready && !ready.ready) throw new ApiError(503, 'warming', `Loading every player’s games first (${ready.have} of ${ready.wanted}). No credit is used until your parlay is ready.`, { retryAfter: 2, have: ready.have, wanted: ready.wanted })
+    const lim = buildLimiter.take(m.user?.uid || clientIp(ctx.req))
+    if (!lim.ok) throw new ApiError(429, 'rate', 'A few seconds between builds, please.', { retryAfter: lim.retryAfter })
     const t0 = Date.now()
-    let out
-    try {
-      out = views.build(q)
-    } catch (e) {
-      if (charge && !charge.free && !charge.already) await credits.refund(m.user, key).catch(() => {})
-      throw e
+    const out = views.build(q)
+    if (out.status === 'error') throw new ApiError(400, out.code || 'bad_build', out.reason)
+    if (!out.builds.length) {
+      // nothing was built: nothing is taken
+      return { sport: home, at: Date.now(), request: q, ...out, credits: credits ? { cost: 0, charged: false, left: pre?.left ?? null, free: Boolean(pre?.free) } : null }
     }
-    if (out.status === 'error' || !out.builds.length) {
-      // nothing was built: the credit goes back
-      if (charge && !charge.free && !charge.already) await credits.refund(m.user, key).catch(() => {})
-      if (out.status === 'error') throw new ApiError(400, out.code || 'bad_build', out.reason)
-      return { sport: home, at: Date.now(), request: q, ...out, credits: charge ? { cost: 0, refunded: !charge.free, left: charge.left == null ? null : charge.left + (charge.free || charge.already ? 0 : charge.cost), free: Boolean(charge.free) } : null }
-    }
+    // the credit is taken only once the parlays are in hand, so a build that fails or times out
+    // costs nothing, and one whose answer never arrived can be asked for again (same key) for free
+    const charge = credits ? await credits.spend(m.user, 'build', { key }) : null
     credits?.measure('build', { ms: Date.now() - t0, credits: charge?.cost || 0 })
-    return { sport: home, at: Date.now(), request: q, ...out, credits: charge ? { cost: charge.cost, left: charge.left, warn: charge.warn, free: Boolean(charge.free) } : null }
+    return { sport: home, at: Date.now(), request: q, ...out, credits: charge ? { cost: charge.cost, charged: Boolean(charge.cost), repeat: Boolean(charge.already), left: charge.left, warn: charge.warn, free: Boolean(charge.free) } : null }
   })
 
   /**

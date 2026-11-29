@@ -2847,6 +2847,8 @@ code {
 .dialog__head {
   position: sticky;
   top: 0;
+  /* above anything positioned that scrolls under it (a lit button, a card's glow) */
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;

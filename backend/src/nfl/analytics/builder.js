@@ -163,9 +163,10 @@ export function readRequest(body = {}) {
   const legs = Math.min(P.legs.max, Math.max(P.legs.min, n))
   const t = Math.round(Number(body.target ?? defaultTarget(risk, legs)))
   if (!Number.isFinite(t) || t < TARGET_RANGE.min || t > TARGET_RANGE.max) return { error: `Target odds go from +${TARGET_RANGE.min} to +${TARGET_RANGE.max.toLocaleString('en-US')}.` }
-  const ids = (v) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((x) => x.length <= 80).slice(0, 40) : [])
+  const ids = (v, max = 40) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((x) => x.length <= 80).slice(0, max) : [])
   const gameId = body.gameId != null && body.gameId !== '' && /^\w{3,24}$/.test(String(body.gameId)) ? String(body.gameId) : null
-  return { risk, legs, adjusted: legs !== n, target: t, keep: ids(body.keep), avoid: ids(body.avoid), gameId }
+  // players left out add up, build after build: room for a dozen rebuilds of eight legs
+  return { risk, legs, adjusted: legs !== n, target: t, keep: ids(body.keep), avoid: ids(body.avoid, 120), gameId }
 }
 
 /**
@@ -177,7 +178,10 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
   // the familiar markets only, or (longshot) everything with the rest marked down
   const coreSet = core ? new Set(core) : null
   const strict = P.markets === 'core' && coreSet
+  // "build again without these": those players (or teams) stay out altogether, so the same
+  // player can't come straight back on an alternate line or another stat
   const avoidSet = new Set(avoid)
+  const avoidSubjects = new Set(avoid.map((id) => String(id).split('.')[0]).filter(Boolean))
   const targetDec = 1 + target / 100
   const targetLn = Math.log(targetDec)
   const funnel = { scanned: 0, injury: 0, oneSided: 0, markets: 0, sample: 0, role: 0, chance: 0, short: 0, market: 0, avoided: 0, eligible: 0, priced: 0 }
@@ -200,7 +204,7 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
     if (!r || seen.has(r.id) || keepIds.has(r.id)) continue
     seen.add(r.id)
     funnel.scanned++
-    if (avoidSet.has(r.id)) {
+    if (avoidSet.has(r.id) || avoidSubjects.has(subjectOf(r))) {
       funnel.avoided++
       continue
     }
@@ -252,7 +256,7 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
   const pool0 = book ? cands.filter((c) => c.dec) : cands
   const subjects = new Set(pool0.map((c) => c.subject).filter((s) => !keepSubjects.has(s)))
   if (subjects.size < need) {
-    return { status: 'short', mode: book ? 'book' : 'fair', funnel, builds: [], reason: shortReason(funnel, { need, n, P, players: subjects.size, gameId, kept: keep.length }) }
+    return { status: 'short', mode: book ? 'book' : 'fair', funnel, builds: [], reason: shortReason(funnel, { need, n, P, players: subjects.size, gameId, kept: keep.length, left: avoidSubjects.size }) }
   }
 
   // ---- keep the most useful part of the pool: support, closeness to the per-leg target ----
@@ -350,7 +354,10 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
     return (dist <= ON_TARGET ? 10 : 0) + s.q / s.idx.length + 1.2 * ev - pen
   }
   const complete = states.filter((s) => s.idx.length === n)
-  if (!complete.length) return { status: 'short', mode: book ? 'book' : 'fair', funnel, builds: [], reason: `No ${n} legs ${gameId ? 'in this game' : 'on the board'} fit together near +${target}: too many of them pull against each other. Try fewer legs or a different target.` }
+  if (!complete.length) {
+    const without = avoidSubjects.size ? ` That’s without the ${avoidSubjects.size === 1 ? '1 player' : `${avoidSubjects.size} players`} you left out.` : ''
+    return { status: 'short', mode: book ? 'book' : 'fair', funnel, builds: [], reason: `No ${n} legs ${gameId ? 'in this game' : 'on the board'} fit together near +${target}: too many of them pull against each other. Try fewer legs or a different target.${without}` }
+  }
 
   // ---- play the finalists out; the simulation's chance decides ----
   const finalists = complete.sort((a, b) => b.score - a.score).slice(0, FINALISTS)
@@ -461,7 +468,7 @@ function offReason(best, { n, target, P, book }) {
   return `The closest ${n}-leg ${P.label.toLowerCase()} parlay on the board is fair at about ${got}, not +${target}. ${fix}`
 }
 
-function shortReason(f, { need, n, P, players, gameId, kept }) {
+function shortReason(f, { need, n, P, players, gameId, kept, left = 0 }) {
   const where = gameId ? 'in this game' : 'on the board'
   if (!f.scanned) return gameId ? 'This game has no props open right now.' : 'No games on the board have props open right now.'
   const legs = (k) => `${k} ${k === 1 ? 'prop' : 'props'}`
@@ -470,6 +477,7 @@ function shortReason(f, { need, n, P, players, gameId, kept }) {
   const needs = kept ? `the ${need} legs still to find need ${need} other players` : `a ${n}-leg parlay needs ${n} different players`
   const out = [`${pass}, and ${needs}.`]
   if (f.chance) out.push(`${f.chance} ${f.chance === 1 ? 'was' : 'were'} under the ${Math.round(P.minProb * 100)}% each leg needs.`)
+  if (left) out.push(`That’s without the ${who(left)} you left out.`)
   return out.join(' ')
 }
 

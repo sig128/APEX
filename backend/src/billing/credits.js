@@ -150,12 +150,29 @@ export function createCredits({ docs, billing, now = () => Date.now(), open = ()
       tx.set(NS, user.uid, d)
       return { d }
     })
-    if (out.short) {
-      const v = view(out.d, plan, t)
-      throw new ApiError(402, 'credits_out', `This takes ${cost} credits and you have ${v.left} left. Monthly credits reset on the 1st${PACKS.length ? ', or add a top-up' : ''}.`, { need: 'credits', cost, left: v.left, resetsAt: v.resetsAt })
-    }
+    if (out.short) throw outOf(cost, view(out.d, plan, t))
     const v = view(out.d, plan, t)
     return { ok: true, already: Boolean(out.already), cost: out.already ? 0 : cost, left: v.left, warn: v.warn }
+  }
+
+  const outOf = (cost, v) =>
+    new ApiError(402, 'credits_out', `This takes ${cost === 1 ? '1 credit' : `${cost} credits`} and you have ${v.left} left. Monthly credits reset on the 1st${PACKS.length ? ', or add a top-up' : ''}.`, { need: 'credits', cost, left: v.left, resetsAt: v.resetsAt })
+
+  /**
+   * Whether `user` could pay for `action` right now, without taking anything: the same refusals
+   * spend() gives, up front (before a long wait for something they couldn't pay for).
+   */
+  async function check(user, action, { key, cost = creditCosts()[action] } = {}) {
+    if (open()) return { ok: true, free: true, left: null }
+    if (!user?.uid) throw new ApiError(401, 'signin', 'Sign in to use this.')
+    const t = now()
+    const plan = await planOf(user)
+    if (plan === 'admin') return { ok: true, free: true, left: null }
+    if (plan === 'free') throw new ApiError(402, 'upgrade', 'This is for members with a Pro or Elite pass.', { need: 'pro' })
+    const d = rolled(await docs.get(NS, user.uid), plan, t)
+    if (key && d.spent[key] && !d.spent[key].refunded) return { ok: true, already: true, left: leftOf(d) }
+    if (leftOf(d) < cost) throw outOf(cost, view(d, plan, t))
+    return { ok: true, left: leftOf(d) }
   }
 
   /** Give back what a key took (a failed use). Safe to call twice. */
@@ -238,5 +255,5 @@ export function createCredits({ docs, billing, now = () => Date.now(), open = ()
     return out
   }
 
-  return { status, spend, refund, paid, grant, measure, costs, planOf }
+  return { status, check, spend, refund, paid, grant, measure, costs, planOf }
 }

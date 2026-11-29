@@ -215,13 +215,20 @@ test('too few legs, a target out of reach, and legs to avoid', () => {
   assert.equal(far.status, 'off_target')
   assert.match(far.reason, /^The closest 4-leg safe parlay on the board is fair at about \+\d+, not \+120\. Fewer legs gets closer\.$/)
   assert.equal(far.builds[0].onTarget, false)
-  // a leg to avoid stays out
+  // "build again without these": those players stay out, other lines of theirs included
   const board = slate()
   const first = buildParlays(board, { risk: 'balanced', legs: 3, target: 400, now: NOW })
-  const drop = first.builds[0].legs[0].r.id
-  const again = buildParlays(board, { risk: 'balanced', legs: 3, target: 400, now: NOW, avoid: [drop] })
-  assert.ok(again.builds.every((b) => b.legs.every((l) => l.r.id !== drop)))
-  assert.equal(again.funnel.avoided, 1)
+  const dropped = first.builds[0].legs[0].r
+  const alt = row({ ...dropped, id: `${dropped.playerId}.${dropped.market}.${dropped.side}.${dropped.line - 5}`, line: dropped.line - 5, prob: Math.min(0.9, dropped.prob + 0.08), alts: [] })
+  const again = buildParlays([...board, alt], { risk: 'balanced', legs: 3, target: 400, now: NOW, avoid: [dropped.id] })
+  assert.ok(again.builds.length > 0)
+  assert.ok(again.builds.every((b) => b.legs.every((l) => l.r.playerId !== dropped.playerId)), 'not on another line either')
+  assert.equal(again.funnel.avoided, 2)
+  // left out until nothing fits: said plainly
+  const thin = [row({ prob: 0.7 }), row({ prob: 0.68 }), row({ prob: 0.66 })]
+  const out = buildParlays(thin, { risk: 'safe', legs: 3, target: 250, now: NOW, avoid: [thin[0].id] })
+  assert.equal(out.status, 'short')
+  assert.equal(out.reason, 'Only 2 props from 2 players pass the safe screen on the board, and a 3-leg parlay needs 3 different players. That’s without the 1 player you left out.')
 })
 
 test('kept legs go in first; two that clash, or too many, are refused', () => {
@@ -312,8 +319,8 @@ test('the route: members only, a credit a build, a retry free, nothing charged w
     assert.equal(none.body.status, 'short')
     assert.equal(none.body.builds.length, 0)
     assert.match(none.body.reason, /^No props pass the safe screen in this game, and a 4-leg parlay needs 4 different players\./)
-    assert.deepEqual([none.body.credits.cost, none.body.credits.refunded, none.body.credits.left], [0, true, 118])
-    assert.equal((await api.get('/api/billing/credits', { headers: bearer('u_pro') })).body.left, 118, 'the credit came back')
+    assert.deepEqual([none.body.credits.cost, none.body.credits.charged, none.body.credits.left], [0, false, 118])
+    assert.equal((await api.get('/api/billing/credits', { headers: bearer('u_pro') })).body.left, 118, 'nothing was taken')
     // a game that isn't on the board: refused, and no charge either
     now.add(10_000)
     const gone = await api.post('/api/nfl/build', { risk: 'balanced', legs: 3, gameId: '999999999', runKey: 'build-000004' }, { headers: bearer('u_pro') })
@@ -324,5 +331,45 @@ test('the route: members only, a credit a build, a retry free, nothing charged w
   } finally {
     await api.close()
     for (const e of Object.values(made.engines)) e.stop()
+  }
+})
+
+test('the route on a fresh server: the players’ games load first, and a board still loading builds nothing and costs nothing', async () => {
+  const restore = withEnv({ APEX_BUILD_WARM_MS: '0' })
+  const now = clock()
+  const docs = createStoreDocs(createStore({ driver: 'memory' }))
+  const billing = createBilling({ docs, chainFor: () => fakeChain(), now })
+  await docs.set('subscriptions', 'u_pro', { plan: 'pro', paidUntil: now() + 20 * 86_400_000, source: 'usdc', updatedAt: now() })
+  const { http } = fixtureHttp()
+  const made = createApexApp({ engineMode: 'lazy', http, store: createStore({ driver: 'memory' }), auth: testAuth(USERS), billing, oddsKey: () => null, now })
+  const api = await serve(made.app)
+  try {
+    // no warm-up allowed and nothing loaded yet: asked to come back, with how far along it is, not charged
+    const r = await api.post('/api/nfl/build', { risk: 'balanced', legs: 3, target: 400, runKey: 'build-cold-01' }, { headers: bearer('u_pro') })
+    assert.equal(r.status, 503)
+    assert.equal(r.body.code, 'warming')
+    assert.equal(r.body.retryAfter, 2)
+    assert.ok(r.body.wanted > 100 && r.body.have < r.body.wanted, JSON.stringify(r.body))
+    assert.match(r.body.error, /^Loading every player’s games first \(\d+ of \d+\)\. No credit is used until your parlay is ready\.$/)
+    assert.equal((await api.get('/api/billing/credits', { headers: bearer('u_pro') })).body.left, 120)
+    // out of credits: told so up front, before any waiting
+    await docs.set('subscriptions', 'u_elite2', { plan: 'pro', paidUntil: now() + 20 * 86_400_000, source: 'usdc', updatedAt: now() })
+    await docs.set('credits', 'u_elite2', { period: new Date(now()).toISOString().slice(0, 7), used: 120, topup: 0, spent: {}, log: [] })
+    const broke = await api.post('/api/nfl/build', { risk: 'balanced', legs: 3, target: 400, runKey: 'build-cold-02' }, { headers: bearer('u_elite2') })
+    assert.equal(broke.status, 402)
+    assert.equal(broke.body.code, 'credits_out')
+    assert.match(broke.body.error, /^This takes 1 credit and you have 0 left\./)
+    // once the board has loaded (any page load moves it along), the same tap builds and charges once
+    await api.get('/api/nfl/home')
+    for (let i = 0; i < 20 && !made.engines.nfl.readiness().ready; i++) await made.engines.nfl.warmLogs(5000)
+    assert.ok(made.engines.nfl.readiness().ready)
+    const ok = await api.post('/api/nfl/build', { risk: 'balanced', legs: 3, target: 400, runKey: 'build-cold-01' }, { headers: bearer('u_pro') })
+    assert.equal(ok.status, 200)
+    assert.ok(ok.body.builds.length >= 1)
+    assert.deepEqual([ok.body.credits.cost, ok.body.credits.charged, ok.body.credits.left], [1, true, 119])
+  } finally {
+    await api.close()
+    for (const e of Object.values(made.engines)) e.stop()
+    restore()
   }
 })

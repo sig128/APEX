@@ -50,6 +50,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   let started = null
   let restored = false
   const staleLogs = new Set() // players whose current-season log needs a refetch (their game ended)
+  const logFails = new Map() // player -> gamelog fetches in a row that failed (not 404s)
+  let logsGot = 0 // gamelogs fetched (a 404 counts: there's nothing to fetch), to see a batch move
   const running = new Map() // task -> promise (single flight)
 
   // ---- helpers -----------------------------------------------------------------------------
@@ -287,19 +289,75 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     return [...ids]
   }
 
-  /** Game logs still to fetch: [playerId, season], this season first. */
-  function logsTodo() {
+  /**
+   * Game logs still to fetch, as [playerId, season], most needed first:
+   * - first: what the board can't do without: this season's log, or last season's for a player
+   *   with only a few games this season (early on, or back from injury)
+   * - next: this season's logs to refresh (a game ended, or older than 18 hours)
+   * - later: the rest of last season (more history behind the splits)
+   */
+  function logsPlan() {
     const yr = season()
     const t = now()
-    const todo = []
-    for (const pid of wantedPlayers()) {
+    const wanted = wantedPlayers()
+    const first = []
+    const next = []
+    const later = []
+    for (const pid of wanted) {
       const meta = wh.logMeta.get(pid) || {}
-      if (!meta[yr] || staleLogs.has(pid) || t - meta[yr] > 18 * HOUR) todo.push([pid, yr])
-      if (!meta[yr - 1]) todo.push([pid, yr - 1])
+      if (!meta[yr]) first.push([pid, yr])
+      else if (staleLogs.has(pid) || t - meta[yr] > 18 * HOUR) next.push([pid, yr])
+      if (!meta[yr - 1]) (meta[yr] && gamesIn(pid, yr) < THIN_SEASON ? first : later).push([pid, yr - 1])
     }
-    // current season first, then last season
-    todo.sort((a, b) => b[1] - a[1])
-    return todo
+    return { wanted: wanted.length, first, next, later }
+  }
+  const THIN_SEASON = 8
+  const gamesIn = (pid, yr) => (wh.logs.get(pid) || []).reduce((n, r) => n + (r.season === yr ? 1 : 0), 0)
+  function logsTodo() {
+    const p = logsPlan()
+    return [...p.first, ...p.next, ...p.later]
+  }
+
+  /**
+   * Whether the board is ready to build parlays on: nearly every player with a line has the
+   * games the screens are measured on (see logsPlan's `first`). A player ESPN keeps refusing
+   * stops counting after three tries, so one bad log can't hold the builder up for good.
+   */
+  function readiness() {
+    const p = logsPlan()
+    const missing = p.first.filter(([pid]) => (logFails.get(pid) || 0) < 3).length
+    const allow = Math.max(4, Math.ceil(p.wanted * 0.03))
+    return { ready: missing <= allow, wanted: p.wanted, have: Math.max(0, p.wanted - missing), missing }
+  }
+
+  /**
+   * A build waits on this: the logs the board can't do without, batch after batch, until it's
+   * ready or the budget runs out. Stops early when a batch fetches nothing (ESPN refusing). A
+   * player can take two batches (this season shows few games, so last season is wanted too).
+   */
+  async function warmLogs(budgetMs = 12_000) {
+    if (!started) return readiness()
+    try {
+      await started
+    } catch {
+      return readiness()
+    }
+    const until = Date.now() + budgetMs
+    let r = readiness()
+    while (!r.ready && Date.now() < until) {
+      const got = logsGot
+      let timer
+      await Promise.race([runTask('logs'), new Promise((ok) => (timer = setTimeout(ok, Math.max(0, until - Date.now()))))])
+      clearTimeout(timer)
+      r = readiness()
+      if (logsGot === got) break
+    }
+    // saved for the next fresh instance (finishes while the page asks again)
+    if (wh.dirty.size && mode === 'lazy' && age('persist') > 5000) {
+      wh.at.persist = now()
+      runTask('persist')
+    }
+    return r
   }
 
   // soccer logs come a team at a time from match lineups, so a batch can be much bigger
@@ -312,10 +370,17 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
         const rows = await espn.gamelog(pid, yr2, { priority: 'background', teamId: wh.players.get(pid)?.teamId || null, current: yr2 === yr })
         wh.setLogs(pid, yr2, rows, now())
         if (yr2 === yr) staleLogs.delete(pid)
+        logFails.delete(pid)
+        logsGot++
       } catch (e) {
         // A 404 usually means the player has no log that season (rookie). Remember it so we don't retry forever.
-        if (e.status === 404) wh.setLogs(pid, yr2, [], now())
-        else log.warn('gamelog failed', { player: pid, season: yr2, err: errText(e) })
+        if (e.status === 404) {
+          wh.setLogs(pid, yr2, [], now())
+          logsGot++
+        } else {
+          logFails.set(pid, (logFails.get(pid) || 0) + 1)
+          log.warn('gamelog failed', { player: pid, season: yr2, err: errText(e) })
+        }
       }
     })
     wh.at.logs = now()
@@ -568,6 +633,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     catchUp,
     started: () => Boolean(started),
     logsLeft: () => logsTodo().length,
+    readiness,
+    warmLogs,
     runTask,
     logsTask,
     priceNow,
