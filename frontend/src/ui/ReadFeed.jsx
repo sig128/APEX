@@ -34,3 +34,45 @@ export function ReadFeed({ p }) {
     </section>
   )
 }
+
+const VERDICT = { agree: 'His usage backs it', against: 'His usage is against it', neutral: 'His usage has no strong lean' }
+
+/**
+ * The second opinion (members, NFL): what the player's usage and his team's habits say about
+ * this side of the line, from nflverse: his share of the targets or carries lately and on the
+ * season, his snaps, his red-zone looks, how often his offense throws and how fast it plays.
+ */
+export function UsageFeed({ usage, layer }) {
+  if (!usage?.notes?.length) return null
+  const tone = usage.v === 'agree' ? 'for' : usage.v === 'against' ? 'against' : 'mixed'
+  return (
+    <section className="read-feed read-feed--usage" aria-label="The usage">
+      <p className={`read-feed__lean is-${tone}`}>
+        <b>{VERDICT[usage.v] || 'His usage'}</b>
+        {usage.p != null ? `: it gives this side ${Math.round(usage.p * 100)}%.` : '.'}
+      </p>
+      <ul className="read-feed__list">
+        {usage.notes.map((n, i) => (
+          <li key={i} className={`read-feed__item is-${n.tone}`}>
+            <span className="read-feed__mark" aria-hidden="true">
+              {MARK[n.tone] || MARK.info}
+            </span>
+            <span>
+              {SAY[n.tone] && <span className="sr-only">{SAY[n.tone]}</span>}
+              {n.text}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {layer && (
+        <p className="read-feed__src">
+          Usage from{' '}
+          <a href="https://github.com/nflverse" target="_blank" rel="noopener noreferrer">
+            nflverse
+          </a>{' '}
+          through week {layer.through}.
+        </p>
+      )}
+    </section>
+  )
+}

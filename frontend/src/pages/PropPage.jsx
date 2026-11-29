@@ -13,7 +13,7 @@ import { useSlip } from '../lib/useSlip.js'
 import { Headshot, TeamLogo, logoFor } from '../ui/Img.jsx'
 import { HitChart } from '../ui/HitChart.jsx'
 import { PropRow } from '../ui/PropRow.jsx'
-import { ReadFeed } from '../ui/ReadFeed.jsx'
+import { ReadFeed, UsageFeed } from '../ui/ReadFeed.jsx'
 import { AskApex } from '../ui/AskApex.jsx'
 import { Locked } from '../ui/Locked.jsx'
 import { ProTeaser } from '../ui/ProTeaser.jsx'
@@ -22,6 +22,7 @@ import { Skeleton, ErrorBox, Section, InjChip } from '../ui/Bits.jsx'
 import { ReturnGames } from '../ui/ReturnGames.jsx'
 import { Odds, ImpliedHint } from '../ui/Odds.jsx'
 import { useSport, apiOf, sp } from '../lib/sport.js'
+import { useBilling } from '../context/BillingContext.jsx'
 
 /** Which of the last 20 games belong to a window tab. */
 function gamesFor(key, prop) {
@@ -220,6 +221,7 @@ export function PropPage() {
           </div>
           <HitChart games={games} line={p.line} side={p.side} oneSided={p.oneSided} label={curW?.label} height={230} />
           {p.notes ? <ReadFeed p={p} /> : <OldNotes p={p} />}
+          {p.kind === 'player' && sport === 'nfl' && <Usage sport={sport} id={p.id} />}
           <ProTeaser />
           <Helpful about={`${sport}:${p.id}`} />
         </div>
@@ -253,6 +255,14 @@ export function PropPage() {
       )}
     </div>
   )
+}
+
+/** Members: the usage layer's read beside the game logs' (it loads on its own, after the page). */
+function Usage({ sport, id }) {
+  const { member } = useBilling()
+  const { data } = useApi(member ? `${apiOf(sport)}/props/${encodeURIComponent(id)}/usage` : null, { maxAgeMs: 60_000 })
+  if (!member || !data?.usage) return null
+  return <UsageFeed usage={data.usage} layer={data.layer} />
 }
 
 /** The matchup and injury lines, for a prop served without the read (an older answer mid-deploy). */

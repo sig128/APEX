@@ -13,6 +13,7 @@ import { createPropLog } from './proplog.js'
 import { createTicker } from './ticker.js'
 import { createSignals } from './signals.js'
 import { createNews } from './news.js'
+import { createTendencies } from './tendencies/index.js'
 import { createStore } from '../lib/store.js'
 import { createViews } from './services/views.js'
 import { log, errText } from '../lib/log.js'
@@ -38,7 +39,7 @@ export function oddsLeagues(env = process.env) {
   return raw.split(',').map((s) => s.trim()).filter((s) => ODDS_SPORTS[s])
 }
 
-export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl', oddsApiKey = oddsKeys().join(','), now = () => Date.now(), backfillBatch } = {}) {
+export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl', oddsApiKey = oddsKeys().join(','), now = () => Date.now(), backfillBatch, tendencies: tendSource = null } = {}) {
   const S = sportOf(sport)
   const NS = S.key // store namespace: 'nfl' stays where it always was
   const espn = createEspnClient({ http, sport: S.espn.sport, league: S.espn.league, fam: S.fam, headshots: S.headshots })
@@ -53,6 +54,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   const logFails = new Map() // player -> gamelog fetches in a row that failed (not 404s)
   let logsGot = 0 // gamelogs fetched (a 404 counts: there's nothing to fetch), to see a batch move
   const running = new Map() // task -> promise (single flight)
+  // the second layer: usage and coaching tendencies from nflverse (the NFL only)
+  const tend = S.key === 'nfl' && tendSource ? createTendencies({ source: tendSource, store, now }) : null
 
   // ---- helpers -----------------------------------------------------------------------------
   const games = () => [...wh.games.values()]
@@ -470,6 +473,13 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     proplog: { run: () => engine.proplog?.maybeTick(), every: () => 5 * MIN, runAtStart: false },
     // the movement ticker on posted picks (members watch it live; every 30 s while someone is)
     ticker: { run: () => engine.ticker?.tick(), every: () => (hub?.hasSubscribers?.('ticker') ? 30_000 : 3 * MIN), runAtStart: false },
+    // usage and coaching tendencies (nflverse), rebuilt twice a day; the props read them again
+    tendencies: { run: () => tendenciesTask(), every: () => (tend ? HOUR : 24 * HOUR) },
+  }
+  async function tendenciesTask() {
+    if (!tend || !tend.due(season())) return
+    await tend.refresh(season())
+    wh.bump()
   }
 
   // tasks whose last run failed, with the upstream status: shown on /status (a code, never a URL)
@@ -500,7 +510,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   async function bootstrap() {
     // The snapshot remembers when any instance last ran the odds, so this one may not run them
     // for a while; it starts from the prices they saved instead of showing none.
-    const [, saved] = await Promise.all([restore(), odds ? odds.cached().catch(() => null) : null])
+    const [, saved, T] = await Promise.all([restore(), odds ? odds.cached().catch(() => null) : null, tend ? tend.restore(wh.season || season()) : null])
+    if (T) wh.bump()
     if (saved?.size && !wh.prices.size) {
       wh.prices = saved
       wh.bump()
@@ -532,6 +543,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
       schedules: age('schedules') > 6 * HOUR,
       logs: age('logs') > 20_000 && (staleLogs.size > 0 || wantedPlayers().some((p) => !wh.logMeta.get(p)) || age('logs') > 3 * HOUR),
       odds: Boolean(odds) && age('odds') > 30 * MIN,
+      tendencies: Boolean(tend?.due(season())),
       persist: wh.dirty.size > 0 && age('persist') > 15_000,
       ticker: Boolean(engine.ticker?.due()),
     }
@@ -551,7 +563,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   async function catchUp(budgetMs = 45_000) {
     if (mode !== 'lazy' || !started) return { skipped: true }
     const until = Date.now() + budgetMs
-    const settle = () => Promise.race([Promise.allSettled([...running.values()]), new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))])
+    // the tendencies (a big download, twice a day) finish in their own time, not a page's
+    const settle = () => Promise.race([Promise.allSettled([...running].filter(([k]) => k !== 'tendencies').map(([, p]) => p)), new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))])
     try {
       await started
     } catch {
@@ -635,6 +648,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     logsLeft: () => logsTodo().length,
     readiness,
     warmLogs,
+    // the usage and coaching layer (nflverse), or null
+    tendencies: () => tend?.get() || null,
     runTask,
     logsTask,
     priceNow,
@@ -663,6 +678,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
         http: http.stats?.(),
         hub: hub?.stats?.(),
         odds: odds ? odds.status() : { enabled: false },
+        tendencies: tend ? tend.status() : undefined,
         version: wh.version,
       }
     },

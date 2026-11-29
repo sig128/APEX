@@ -125,7 +125,8 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
 
   r.get('/status', { tier: t('status'), cache: C(5) }, () => {
     const s = engine.status()
-    return { season: s.season, week: s.week, games: s.games, live: s.live, props: s.props, players: s.players, logs: s.logs, wanted: s.wanted, at: s.at, failing: s.failing, mode: s.mode, version: s.version, odds: s.odds?.enabled || false }
+    const u = s.tendencies
+    return { season: s.season, week: s.week, games: s.games, live: s.live, props: s.props, players: s.players, logs: s.logs, wanted: s.wanted, at: s.at, failing: s.failing, mode: s.mode, version: s.version, odds: s.odds?.enabled || false, usage: u ? { on: u.on, through: u.through, at: u.at, players: u.players, failing: Boolean(u.failed) } : undefined }
   })
   r.get('/week', { tier: t('week'), cache: C(5, 5, 20) }, () => views.strip())
   // A fresh serverless instance has no game logs yet, so its board is empty. The request then
@@ -147,10 +148,29 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
   }
   r.get('/home', { tier: t('home'), cache: C(15, 20, 60) }, (ctx) => warmed(ctx, () => views.home(), (o) => !o.counts.props && o.counts.pending > 0))
   r.get('/board', { tier: t('board'), cache: C(15, 20, 60) }, (ctx) => warmed(ctx, () => views.props(ctx.query), (o) => !o.total && o.pending > 0))
+  // the best props, each with the detail the home page's No. 1 gets and the usage layer's read:
+  // members only, like the parlay builder (a real pass, whether passes are on sale or not)
+  r.get('/best', { tier: t('best'), cache: C(15, 20, 60) }, async (ctx) => {
+    const m = await memberOf(ctx.req)
+    if (!m.paid) needMember(m, 'the best props list')
+    const out = await warmed(ctx, () => views.best(ctx.query), (o) => !o.total)
+    // one member's answer is every member's, but never a shared cache's
+    if (ctx.cache) ctx.cache = { ...ctx.cache, priv: true }
+    return out
+  })
   r.get('/props/:id', { tier: t('props'), cache: C(15, 20, 60) }, (ctx) => {
     if (!parsePropId(ctx.params.id)) throw new ApiError(400, 'bad_prop', 'That prop id is not valid.')
     const out = views.prop(ctx.params.id)
     if (!out) throw new ApiError(404, 'not_found', 'That prop is not on the board right now.')
+    return out
+  })
+  // the usage layer's read on one prop (members): the prop page asks for it beside the read
+  r.get('/props/:id/usage', { tier: t('best'), cache: C(60, 60, 240) }, async (ctx) => {
+    const m = await memberOf(ctx.req)
+    if (!m.paid) needMember(m, 'the usage read')
+    const out = views.usage(String(ctx.params.id))
+    if (!out) throw new ApiError(404, 'not_found', 'That prop isn’t on the board.')
+    if (ctx.cache) ctx.cache = { ...ctx.cache, priv: true }
     return out
   })
   r.get('/props/:id/lineup', { tier: t('lineup'), cache: C(120, 300, 900) }, async (ctx) => {

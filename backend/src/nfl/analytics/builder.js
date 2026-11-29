@@ -40,6 +40,9 @@ export const PROFILES = {
     oneSided: false,
     questionable: false,
     moveAgainst: false,
+    // a leg whose usage (share of targets or carries, snaps, how his offense plays) points the
+    // other way stays out
+    usageAgainst: false,
     perGame: 2,
     markets: 'core',
   },
@@ -55,6 +58,7 @@ export const PROFILES = {
     oneSided: true,
     questionable: false,
     moveAgainst: true,
+    usageAgainst: true,
     perGame: 3,
     markets: 'core',
   },
@@ -70,6 +74,7 @@ export const PROFILES = {
     oneSided: true,
     questionable: true,
     moveAgainst: true,
+    usageAgainst: true,
     perGame: 4,
     markets: 'all',
   },
@@ -131,8 +136,10 @@ export const tooShort = (p) => playableAt(p) <= RULES.maxFavorite
 /**
  * How much stands behind a leg, 0 to 1, apart from its chance: games behind the numbers, a
  * steady role, the line inside his usual range, the projection on its own backing the side,
- * recent form at or above the chance, and the read. Injury news, a line moving away and (where
- * the profile allows them) the less familiar markets cost.
+ * recent form at or above the chance, and the read. Where the usage layer reads the prop (NFL,
+ * from nflverse), it counts too: his share of the targets or carries, his snaps and how his
+ * offense plays agreeing with the side, or not. Injury news, a line moving away and (where the
+ * profile allows them) the less familiar markets cost.
  */
 export function supportOf(r, { now = Date.now(), injury = null, core = null } = {}) {
   const conf = clamp01(((r.sample ?? 0) - 4) / 16)
@@ -146,6 +153,9 @@ export function supportOf(r, { now = Date.now(), injury = null, core = null } = 
   const form = rec == null ? 0.45 : clamp01(0.5 + (rec - r.prob) * 2)
   const lean = r.read?.lean === 'for' ? 1 : r.read?.lean === 'mixed' ? 0.5 : r.read?.lean === 'against' ? 0 : 0.4
   let q = 0.2 * conf + 0.16 * role + 0.1 * fit + 0.22 * backs + 0.17 * form + 0.15 * lean
+  // the second layer: the game logs' case above, the usage's here
+  const usage = r.tend?.v === 'agree' ? 1 : r.tend?.v === 'against' ? 0 : r.tend ? 0.5 : null
+  if (usage != null) q = 0.82 * q + 0.18 * usage
   if (movedAgainst(r)) q -= 0.08
   if (core && !core.has(r.market)) q -= 0.12
   const sev = injury?.severity
@@ -184,7 +194,7 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
   const avoidSubjects = new Set(avoid.map((id) => String(id).split('.')[0]).filter(Boolean))
   const targetDec = 1 + target / 100
   const targetLn = Math.log(targetDec)
-  const funnel = { scanned: 0, injury: 0, oneSided: 0, markets: 0, sample: 0, role: 0, chance: 0, short: 0, market: 0, avoided: 0, eligible: 0, priced: 0 }
+  const funnel = { scanned: 0, injury: 0, oneSided: 0, markets: 0, sample: 0, role: 0, chance: 0, short: 0, market: 0, usage: 0, avoided: 0, eligible: 0, priced: 0, agree: 0 }
 
   // ---- the legs the person keeps ----
   const keep = keepRows.map((r) => ({ r, p: r.prob, q: supportOf(r, { now, injury: r.playerId ? injuryOf(r.playerId) : null, core: coreSet }), dec: priceOf(r) != null ? decOf(priceOf(r)) : null, subject: subjectOf(r), kept: true, inj: r.playerId ? injuryOf(r.playerId) : null }))
@@ -244,6 +254,11 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
       funnel.market++
       continue
     }
+    if (!P.usageAgainst && r.tend?.v === 'against') {
+      funnel.usage++
+      continue
+    }
+    if (r.tend?.v === 'agree') funnel.agree++
     const a = priceOf(r)
     cands.push({ r, p: r.prob, q: supportOf(r, { now, injury: inj, core: strict ? null : coreSet }), dec: a != null ? decOf(a) : null, subject: subjectOf(r), inj })
   }
@@ -477,6 +492,7 @@ function shortReason(f, { need, n, P, players, gameId, kept, left = 0 }) {
   const needs = kept ? `the ${need} legs still to find need ${need} other players` : `a ${n}-leg parlay needs ${n} different players`
   const out = [`${pass}, and ${needs}.`]
   if (f.chance) out.push(`${f.chance} ${f.chance === 1 ? 'was' : 'were'} under the ${Math.round(P.minProb * 100)}% each leg needs.`)
+  if (f.usage) out.push(`${f.usage} had the player’s usage pointing the other way.`)
   if (left) out.push(`That’s without the ${who(left)} you left out.`)
   return out.join(' ')
 }

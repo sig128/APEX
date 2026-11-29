@@ -271,7 +271,12 @@ function Hero({ card }) {
       <div className="hero__who" data-tour="prop">
         <Headshot src={card.headshot} name={card.name} size={88} className="hero__img" />
         <div>
-          <p className="hero__rank">No. 1 on the PropPickz board</p>
+          <p className="hero__rank">
+            No. 1 on the PropPickz board{' '}
+            <Link to={sp(sport, '/best')} className="hero__more">
+              See the full list
+            </Link>
+          </p>
           <h2 className="hero__name" id="hero-name">
             <Link to={sp(sport, `/player/${card.playerId}`)}>{card.name}</Link>
           </h2>

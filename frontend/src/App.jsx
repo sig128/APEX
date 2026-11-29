@@ -28,6 +28,7 @@ const KellyPage = page(() => import('./pages/KellyPage.jsx'), 'KellyPage')
 const ToolsPage = page(() => import('./pages/ToolsPage.jsx'), 'ToolsPage')
 const SimPage = page(() => import('./pages/SimPage.jsx'), 'SimPage')
 const BuilderPage = page(() => import('./pages/BuilderPage.jsx'), 'BuilderPage')
+const BestPage = page(() => import('./pages/BestPage.jsx'), 'BestPage')
 const CheckPage = page(() => import('./pages/CheckPage.jsx'), 'CheckPage')
 const LockPage = page(() => import('./pages/LockPage.jsx'), 'LockPage')
 const PricingPage = page(() => import('./pages/PricingPage.jsx'), 'PricingPage')
@@ -69,6 +70,7 @@ export function App() {
               <Route path="/lock" element={<LockPage />} />
               <Route path="/:sport" element={<League><HomePage /></League>} />
               <Route path="/:sport/props" element={<League><PropsPage /></League>} />
+              <Route path="/:sport/best" element={<League><BestPage /></League>} />
               <Route path="/:sport/game/:id" element={<League><GamePage /></League>} />
               <Route path="/:sport/prop/:id" element={<League><PropPage /></League>} />
               <Route path="/:sport/player/:id" element={<League><PlayerPage /></League>} />

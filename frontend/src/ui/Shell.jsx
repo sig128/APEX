@@ -75,6 +75,7 @@ const navFor = (sport) => [
   { to: sp(sport, ''), label: 'Today', end: true },
   { to: sp(sport, '/lock'), label: 'Lock' },
   { to: sp(sport, '/props'), label: 'Props' },
+  { to: sp(sport, '/best'), label: 'Best' },
   { to: sp(sport, '/live'), label: 'Live', live: true },
   { to: '/picks', label: 'Picks' },
   { to: '/tools', label: 'Tools' },

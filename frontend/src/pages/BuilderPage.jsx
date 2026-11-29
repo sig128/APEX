@@ -363,6 +363,7 @@ function HowItWorks() {
       <ul>
         <li>Screens every prop that hasn’t started for your risk level: the chance each leg needs, enough games behind it, a steady role, and nobody doubtful or out.</li>
         <li>Searches combinations of that size near your price, with one leg per player and no two legs that pull against each other. Legs with the most behind them win.</li>
+        <li>For the NFL, a second opinion on every leg: the player’s usage (his share of the targets and carries, his snaps, his red-zone looks) and how his offense plays. Legs it backs rank higher, and Safe leaves out the ones it’s against.</li>
         <li>Plays the best few out 20,000 times. The chance you see is the simulation’s, so legs that tend to win together count for it and legs from one game aren’t treated as unrelated.</li>
       </ul>
     </div>
@@ -469,7 +470,7 @@ function Results({ out, sport, left, back, profiles, onAgain, onRetry, onBack, t
       )}
       <BuildTicket key={b.id} b={b} edit={edits[b.id]} setEdit={(e) => setEdits((m) => ({ ...m, [b.id]: typeof e === 'function' ? e(m[b.id]) : e }))} out={out} sport={sport} n={i} onAgain={onAgain} onSim={onSim} />
       <p className="muted small bld__fine">
-        {out.funnel.scanned.toLocaleString()} props looked at, {out.funnel.eligible.toLocaleString()} passed the {out.request.risk} screen.
+        {out.funnel.scanned.toLocaleString()} props looked at, {out.funnel.eligible.toLocaleString()} passed the {out.request.risk} screen{out.funnel.agree ? `, ${out.funnel.agree.toLocaleString()} of them with the player’s usage backing them` : ''}.
         {out.mode === 'fair' ? ' No sportsbook prices are posted for these, so the price shown is the fair one: the parlay is worth it at that price or longer.' : ' Prices are the best posted for each leg.'}
       </p>
       <Helpful about={`${sport}:build:${out.request.risk}/${b.legs.length}/${out.request.target}:${b.id}`} label="Was this parlay helpful?" />
@@ -631,7 +632,7 @@ function BuildTicket({ b, edit, setEdit, out, sport, n, onAgain, onSim }) {
                   <span className="tleg__fair">fair {odds(l.fair)}</span>
                 </div>
               </div>
-              {(l.pro || l.con) && (
+              {(l.pro || l.con || l.tend?.note) && (
                 <ul className="pick-nudge__why bleg__why">
                   {l.pro && (
                     <li className="is-for">
@@ -652,6 +653,16 @@ function BuildTicket({ b, edit, setEdit, out, sport, n, onAgain, onSim }) {
                       <span>
                         <span className="sr-only">Against it: </span>
                         {l.con.text}
+                      </span>
+                    </li>
+                  )}
+                  {l.tend?.note && (
+                    <li className={`bleg__usage ${l.tend.note.tone === 'for' ? 'is-for' : l.tend.note.tone === 'against' ? 'is-against' : 'is-info'}`}>
+                      <span className="pick-nudge__mark" aria-hidden="true">
+                        {l.tend.note.tone === 'for' ? '+' : l.tend.note.tone === 'against' ? '−' : '•'}
+                      </span>
+                      <span>
+                        <b className="bleg__usage-k">{l.tend.v === 'agree' ? 'Usage backs it' : l.tend.v === 'against' ? 'Usage is against it' : 'Usage'}:</b> {l.tend.note.text}
                       </span>
                     </li>
                   )}

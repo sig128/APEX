@@ -4846,6 +4846,13 @@ a.tick__link:focus-visible {
 .bleg__why {
   margin: 0;
 }
+.bleg__usage-k {
+  color: var(--chalk);
+  font-weight: 600;
+}
+.bleg__usage.is-info .pick-nudge__mark {
+  color: var(--chalk-3);
+}
 .bleg__swap {
   display: grid;
   gap: 8px;

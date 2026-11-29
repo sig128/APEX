@@ -12,6 +12,7 @@ import { nameKey, round, mean, median } from '../../lib/util.js'
 import { findLock } from '../analytics/lock.js'
 import { buildParlays } from '../analytics/builder.js'
 import { absences, returnRule, statusTag, returnRecord } from '../analytics/availability.js'
+import { tendencyRead } from '../tendencies/read.js'
 
 export function createViews(engine) {
   const wh = engine.wh
@@ -90,6 +91,20 @@ export function createViews(engine) {
     return { rows, pending }
   }
 
+  // team nicknames by abbreviation ("CIN" -> "Bengals"), for the tendencies' sentences
+  let nicks = null
+  const nickOf = (abbr) => {
+    if (!nicks || nicks.v !== wh.aVersion) nicks = { v: wh.aVersion, m: new Map([...wh.teams.values()].map((t) => [t.abbr, t.nick || null])) }
+    return nicks.m.get(abbr) || null
+  }
+  /** The second layer on a player prop: what his usage and his team's habits say (NFL). */
+  function withTend(row) {
+    const T = engine.tendencies?.()
+    if (!T || !row || row.kind !== 'player') return row
+    row.tend = tendencyRead(row, T, { nick: nickOf })
+    return row
+  }
+
   function allRows() {
     return cached('rows', wh.aVersion, () => {
       const rows = []
@@ -99,6 +114,7 @@ export function createViews(engine) {
         rows.push(...r.rows)
         pending += r.pending
       }
+      for (const r of rows) withTend(r)
       const byId = new Map(rows.map((r) => [r.id, r]))
       const byGame = new Map()
       for (const r of rows) {
@@ -193,6 +209,9 @@ export function createViews(engine) {
       pro: r.notes?.find((n) => n.tone === 'for') || null,
       con: r.notes?.find((n) => n.tone === 'against') || null,
     }
+  // the usage layer's verdict and its headline, for members' lists (the builder, best props);
+  // the free board doesn't carry it
+  const tendCard = (t) => (t ? { v: t.v, p: t.p, proj: t.proj, note: t.notes.find((n) => n.tone !== 'info') || t.notes[0] || null } : null)
 
   function strip() {
     return cached('strip', wh.version, () => ({ sport: S.key, calendar: S.calendar, week: wh.week, season: wh.season, games: [...wh.games.values()].map(gameCard), at: wh.at.scoreboard || null }))
@@ -233,6 +252,58 @@ export function createViews(engine) {
         cheatsheets: sheets,
         parlays: parlays(upcoming.filter((r) => r.kind === 'player')).map((p) => ({ ...p, cards: p.legs.map((id) => card(allRows().byId.get(id))) })),
         at: { scoreboard: wh.at.scoreboard || null, lines: wh.at.lines || null, logs: wh.at.logs || null },
+      }
+    })
+  }
+
+  // ---- best props: the board's top, each with the detail the home page's No. 1 gets ----------
+  const BEST_SORTS = ['score', 'agree', 'prob', 'edge']
+  /**
+   * The best props on the slate, ranked like the home page's list (the PropPickz score: hit rate,
+   * projection, matchup and role together), one per player, each with its hit rates, last ten
+   * games, the read and (NFL) what his usage says. q: market (keys, comma-separated), game, side
+   * ('o' | 'u'), sort ('score'; 'agree' puts the ones both layers back first; 'prob'; 'edge'),
+   * limit (up to 60).
+   */
+  function best(q = {}) {
+    const sort = BEST_SORTS.includes(q.sort) ? q.sort : 'score'
+    const limit = Math.max(5, Math.min(60, Number(q.limit) || 40))
+    const markets = q.market ? new Set(String(q.market).split(',').filter((m) => fam.MARKETS[m] || MARKETS[m])) : null
+    const games = q.game ? new Set(String(q.game).split(',').filter((x) => /^\w{3,24}$/.test(x)).slice(0, 16)) : null
+    const side = q.side === 'o' || q.side === 'u' ? q.side : null
+    return cached(`best:${sort}:${limit}:${q.market || ''}:${q.game || ''}:${side || ''}`, `${wh.aVersion}:${wh.version}`, () => {
+      const { rows } = allRows()
+      const open = rows.filter((r) => r.kind === 'player' && (r.role ?? 1) >= 0.6 && wh.games.get(r.gameId)?.status?.state === 'pre')
+      // the market chips: what's on the board, most props first
+      const counts = new Map()
+      for (const r of open) counts.set(r.market, (counts.get(r.market) || 0) + 1)
+      const pool = open.filter((r) => (!markets || markets.has(r.market)) && (!games || games.has(String(r.gameId))) && (!side || r.side === side))
+      const usageWeight = (r) => (r.tend?.v === 'agree' ? 1.15 : r.tend?.v === 'against' ? 0.75 : 1)
+      const key = sort === 'agree' ? (r) => (r.rank ?? r.score) * usageWeight(r) : sort === 'prob' ? (r) => r.prob : sort === 'edge' ? (r) => (r.edge == null ? -1 : r.edge) : (r) => r.rank ?? r.score
+      const list = diverse(sort === 'edge' ? pool.filter((r) => r.edge != null) : pool, { limit, perPlayer: 1, perGame: 10, key })
+      const T = engine.tendencies?.()
+      return {
+        sport: S.key,
+        calendar: S.calendar,
+        week: wh.week,
+        slate: engine.slate ? engine.slate() : wh.week,
+        sort,
+        total: pool.length,
+        markets: [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ key: k, label: (fam.MARKETS[k] || MARKETS[k])?.label || k, n })),
+        games: strip().games.filter((g) => g.status?.state === 'pre'),
+        layers: { usage: T ? { source: 'nflverse', season: T.season, through: T.through, at: T.at } : null },
+        props: list.map((r) => ({
+          ...card(r),
+          tend: tendCard(r.tend),
+          windows: r.windows,
+          recent: r.recent.slice(-10),
+          avg: r.avg,
+          sample: r.sample,
+          matchup: r.matchup ? { rank: r.matchup.rank, of: r.matchup.of, text: r.matchup.text } : null,
+          notes: (r.notes || []).slice(0, 4),
+          usage: r.tend || null,
+        })),
+        at: { lines: wh.at.lines || null, logs: wh.at.logs || null },
       }
     })
   }
@@ -498,7 +569,7 @@ export function createViews(engine) {
       const g = gameForTeam(player.teamId)
       const l = g ? (wh.lines.get(g.id)?.props || []).find((x) => x.athleteId === player.id && x.market === p.market) : null
       const row = buildPropRow({ player, market: p.market, line: p.line, side: p.side, game: g, ctx: ctx(), meta: l ? { main: l.model ? null : l.line, model: Boolean(l.model), open: l.line === p.line ? l.open : null, alts: l.alts, book: l.book, updated: l.updated } : {} })
-      return row && !row.pending ? row : null
+      return row && !row.pending ? withTend(row) : null
     })
   }
 
@@ -526,8 +597,10 @@ export function createViews(engine) {
       .map((r) => ({ id: r.id, line: r.line, prob: r.prob, fair: r.fair, score: r.score }))
     const injury = row.playerId ? wh.injuryOf(row.playerId) : null
     const av = row.playerId ? availability(row.playerId) : null
+    // the usage read is members' (see usage()), not the free prop page's
+    const { tend: _usage, ...open } = row
     return {
-      prop: row,
+      prop: open,
       game: g ? gameCard(g) : null,
       injury,
       status: av?.tag || null,
@@ -536,6 +609,14 @@ export function createViews(engine) {
       alts: altRows,
       live: g && g.status.state !== 'pre' ? progressFor(row, g, wh.summaries.get(g.id)?.data) : null,
     }
+  }
+
+  /** The usage layer's full read on one prop (members): what his usage and his team's habits say. */
+  function usage(id) {
+    const row = findProp(id)
+    if (!row) return null
+    const T = engine.tendencies?.()
+    return { id: row.id, usage: row.tend || null, layer: T ? { source: 'nflverse', season: T.season, through: T.through, at: T.at } : null }
   }
 
   function player(id) {
@@ -731,7 +812,7 @@ export function createViews(engine) {
     const key = `build:${JSON.stringify([risk, legs, target, keep, avoid, gameId])}`
     return cached(key, `${wh.aVersion}:${Math.floor(t / (5 * 60_000))}`, () => {
       const out = buildParlays(builderRows({ gameId }), { risk, legs, target, keepRows, avoid, gameId, now: t, injuryOf: (id) => wh.injuryOf(id), core: fam.CORE || null })
-      const legOut = (l) => ({ ...card(l.r), kept: l.kept, support: l.support, simHit: l.simHit, injury: l.injury, swaps: (l.swaps || []).map((x) => ({ ...card(x.r), support: x.support, chance: x.chance })) })
+      const legOut = (l) => ({ ...card(l.r), tend: tendCard(l.r.tend), kept: l.kept, support: l.support, simHit: l.simHit, injury: l.injury, swaps: (l.swaps || []).map((x) => ({ ...card(x.r), tend: tendCard(x.r.tend), support: x.support, chance: x.chance })) })
       return { ...out, builds: out.builds.map((b) => ({ ...b, legs: b.legs.map(legOut) })) }
     })
   }
@@ -746,5 +827,5 @@ export function createViews(engine) {
     })
   }
 
-  return { ctx, allRows, strip, home, props, game, liveGame, live, trackerDiff, track, findProp, prop, player, search, dvp, rankings, teamProps, propContext, card, lockRows, lock, builderRows, build, h2h, statusOf, statuses }
+  return { ctx, allRows, strip, home, best, usage, props, game, liveGame, live, trackerDiff, track, findProp, prop, player, search, dvp, rankings, teamProps, propContext, card, lockRows, lock, builderRows, build, h2h, statusOf, statuses }
 }

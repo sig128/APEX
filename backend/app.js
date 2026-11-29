@@ -10,6 +10,7 @@ import { createHub } from './src/lib/hub.js'
 import { log, errText } from './src/lib/log.js'
 import { ApiError, clientIp } from './src/lib/router.js'
 import { createEngine, oddsLeagues } from './src/nfl/engine.js'
+import { createNflverse } from './src/nfl/tendencies/index.js'
 import { createNflRouter } from './src/nfl/routes.js'
 import { SPORTS, SPORT_KEYS } from './src/sports/index.js'
 import { createBilling } from './src/billing/service.js'
@@ -191,6 +192,9 @@ export function createApexApp({
   deleteAuthUser = deleteFirebaseUser,
   // THE_ODDS_API_KEY, then THE_ODDS_API_KEY_BACKUP for when the first is refused or out of credits
   oddsKey = () => oddsKeys().join(','),
+  // the usage and coaching layer's data (nflverse). Off when the app is handed its own http
+  // (tests, offline fixtures) unless one is passed; APEX_TENDENCIES=off switches it off.
+  nflverse,
   now,
 } = {}) {
   const app = express()
@@ -215,7 +219,8 @@ export function createApexApp({
   } catch {
     oddsApiKey = null
   }
-  const engine = createEngine({ mode: engineMode, http, store: engineStore, hub, oddsApiKey, ...(now ? { now } : {}) })
+  const tendencies = nflverse !== undefined ? nflverse : httpIn || process.env.APEX_TENDENCIES === 'off' ? null : createNflverse()
+  const engine = createEngine({ mode: engineMode, http, store: engineStore, hub, oddsApiKey, tendencies, ...(now ? { now } : {}) })
   // the other leagues: same engine and analytics, their own live hub, started on first use
   const engines = { nfl: engine }
   for (const key of enabledSports()) {

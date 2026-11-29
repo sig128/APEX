@@ -1269,6 +1269,16 @@ code {
   font-weight: 600;
   color: var(--lime);
 }
+.hero__more {
+  margin-left: 6px;
+  color: var(--chalk-2);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.hero__more:hover {
+  color: var(--chalk);
+}
 .hero__name {
   margin: 0;
   font: 800 34px/1 var(--font-num);
@@ -5867,6 +5877,17 @@ html.is-native {
 }
 .read-feed__item.is-against .read-feed__mark {
   color: var(--flag);
+}
+.read-feed--usage {
+  margin-top: 10px;
+}
+.read-feed__src {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--chalk-3);
+}
+.read-feed__src a {
+  color: var(--link);
 }
 
 /* ---------------------------------------------------------------- the pick card and slip reasons */
