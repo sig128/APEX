@@ -9,13 +9,16 @@ const SEV = { probable: 0, returning: 0, daytoday: 1, questionable: 1, doubtful:
 const KEEP = 80
 
 /** A note for one player's status, from the board's rows (his and his teammates'). */
-export function noteFor({ player, tag, from, detail, own = [], lifts = [] }) {
+const PRACTICE = { DNP: 'did not practice', Limited: 'limited', Full: 'full' }
+export function noteFor({ player, tag, from, detail, own = [], lifts = [], practice = null }) {
   const name = player.short || player.name
   const why = detail ? ` (${detail})` : ''
   const parts = []
+  const week = practice?.length ? `Practice this week: ${practice.map((d) => `${PRACTICE[d.status] || String(d.status).toLowerCase()}${d.day ? ` ${d.day}` : ''}`).join(', ')}.` : null
   if (tag === 'out') parts.push(`${name} is out${why}.${own.length ? ` His ${own.length === 1 ? 'prop comes' : 'props come'} off the board; books usually void bets on players who don’t play.` : ''}`)
   else if (!tag) parts.push(`${name} is off the injury report${from ? ` (was ${WORD[from] || from})` : ''}.`)
   else parts.push(`${name} is listed ${WORD[tag] || tag}${why}${from && from !== tag ? `, ${SEV[tag] > SEV[from] ? 'down' : 'up'} from ${WORD[from] || from}` : ''}.`)
+  if (week && tag && tag !== 'out') parts.push(week)
   if (tag && tag !== 'out' && own.length) parts.push(`${own.length} of his props ${own.length === 1 ? 'is' : 'are'} on the board; if he plays limited, the numbers can fall short.`)
   if (lifts.length && tag && SEV[tag] >= 1) {
     const list = lifts.slice(0, 3).map((l) => `${l.short} averaged ${l.withoutAvg} ${l.stat} in ${l.games} games without him, against ${l.avg} overall`)
@@ -36,7 +39,7 @@ export function createNews({ engine, store, now = () => Date.now() }) {
     const rows = v.allRows().rows
     const slateTeams = new Set([...wh.games.values()].filter((g) => g.status?.state !== 'post').flatMap((g) => [g.home?.id, g.away?.id].filter(Boolean).map(String)))
     const out = new Map()
-    for (const [tid, list] of wh.injuries) {
+    for (const [tid, list] of wh.allInjuries()) {
       if (!slateTeams.has(String(tid))) continue
       for (const i of list) {
         const p = wh.players.get(String(i.athleteId))
@@ -44,7 +47,7 @@ export function createNews({ engine, store, now = () => Date.now() }) {
         const st = v.statusOf(String(p.id))
         const tag = st?.tag || null
         if (!tag || tag === 'returning') continue
-        out.set(String(p.id), { player: { id: String(p.id), name: p.name, short: p.short || p.name, teamId: String(tid), headshot: p.headshot || null, pos: p.pos || null }, tag, detail: i.detail || st?.detail || null })
+        out.set(String(p.id), { player: { id: String(p.id), name: p.name, short: p.short || p.name, teamId: String(tid), headshot: p.headshot || null, pos: p.pos || null }, tag, detail: i.detail || st?.detail || null, practice: wh.practiceOf?.(p.id) || null })
       }
     }
     // his props, and teammates whose numbers went up when he missed games
@@ -108,7 +111,12 @@ export function createNews({ engine, store, now = () => Date.now() }) {
       .sort((a, b) => b.impact - a.impact)
       .slice(0, 30)
     const strip = (x) => (member ? x : { ...x, note: null })
-    return { sport, at: now(), locked: !member, changes: changes.map(strip), report: report.map(strip) }
+    // RotoWire's news on the slate's players (when that layer is on): headlines for everyone
+    const latest = (engine.wh.rw?.latest || []).slice(0, 12).map((n) => {
+      const p = engine.wh.players.get(String(n.playerId))
+      return { id: n.id, at: n.at, kind: 'news', headline: n.headline, injury: n.injury, notes: member ? n.notes : null, analysis: member ? n.analysis : null, source: 'RotoWire', player: p ? { id: String(p.id), name: p.name, short: p.short || p.name, headshot: p.headshot || null, pos: p.pos || null } : null }
+    })
+    return { sport, at: now(), locked: !member, changes: changes.map(strip), report: report.map(strip), latest }
   }
 
   return { view, refresh, snapshot }

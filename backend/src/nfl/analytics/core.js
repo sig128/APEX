@@ -137,14 +137,24 @@ export function bestWindow(ws) {
  * Projection for the next game: recency-weighted mean of the last 16 games, nudged by matchup
  * and injury context. Returns { mean, sd } (normal markets) or { lambda } (counts).
  */
-export function project(rows, market, { matchup = 0, boost = 0 } = {}) {
+/**
+ * The projection: recent games weighted toward the latest, nudged by the matchup, a teammate out
+ * and the weather (NFL). outside: another projection for this game ({ value, w }), RotoWire's
+ * when that layer is on, blended in at weight w; a number far from his own (a different stat, a
+ * role change we can't see) is left out rather than trusted.
+ */
+export function project(rows, market, { matchup = 0, boost = 0, weather = 0, outside = null } = {}) {
   const mk = marketOf(market)
   const vals = rows.slice(-16).map((r) => r.v)
   if (!vals.length || !mk) return null
   const base = ewma(vals, 0.22)
   const longRun = mean(vals)
   let m = 0.7 * base + 0.3 * longRun
-  m *= 1 + clamp(matchup, -0.12, 0.12) + clamp(boost, 0, 0.2)
+  m *= 1 + clamp(matchup, -0.12, 0.12) + clamp(boost, 0, 0.2) + clamp(weather, -0.15, 0.05)
+  if (outside && Number.isFinite(outside.value) && outside.value >= 0 && outside.w > 0) {
+    const ratio = m > 0 ? outside.value / m : Infinity
+    if (ratio > 0.33 && ratio < 3) m = (1 - clamp(outside.w, 0, 0.5)) * m + clamp(outside.w, 0, 0.5) * outside.value
+  }
   if (mk.dist === 'poisson') return { lambda: Math.max(0.02, m), mean: m }
   const sampleSd = sd(vals) ?? m * (mk.cv || 0.4)
   const prior = Math.max(1, m * (mk.cv || 0.4))

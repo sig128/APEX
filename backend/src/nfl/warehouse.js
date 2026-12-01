@@ -1,5 +1,6 @@
 // In-memory state for the current NFL week, plus snapshot/restore for the persistent store.
 import { injurySeverity } from '../providers/espn/normalize.js'
+import { mergeInjuries } from '../rotowire/apply.js'
 
 // what a saved roster holds: 2 = each player's bio (size, age, years in, school) for the lineup card
 export const ROSTER_V = 2
@@ -21,7 +22,10 @@ export function createWarehouse() {
     logMeta: new Map(), // playerId -> { [season]: fetchedAt }
     lines: new Map(), // gameId -> { props, at }
     prices: new Map(), // `${playerId}:${market}:${line}` -> { over, under, yes, book }
-    injuries: new Map(), // teamId -> [{ athleteId, status, ... }]
+    injuries: new Map(), // teamId -> [{ athleteId, status, ... }] as ESPN has them (allInjuries() is what the board reads)
+    // RotoWire's layer by our ids (see rotowire/apply.js): statuses, game-day inactives, practice
+    // days, forecasts, projected stats, news. Empty without a key.
+    rw: { injuries: new Map(), gameday: new Map(), practice: new Map(), weather: new Map(), projections: new Map(), news: new Map(), latest: [], matched: null, at: 0, sig: '' },
     at: {}, // task -> last success time
     dirty: new Set(),
   }
@@ -191,11 +195,50 @@ export function createWarehouse() {
     return map
   }
 
+  /**
+   * The injury report the board reads, team by team: ESPN's, with RotoWire's statuses and
+   * game-day inactives on top when the RotoWire layer is on (rebuilt when the analytics move).
+   */
+  let merged = null
+  w.allInjuries = () => {
+    if (!w.rw.injuries.size && !w.rw.gameday.size) return w.injuries
+    if (merged?.v === w.aVersion && merged.src === w.injuries) return merged.map
+    merged = { v: w.aVersion, src: w.injuries, map: mergeInjuries(w.injuries, w.rw, w.players, w.teamAbbr) }
+    return merged.map
+  }
+
+  /** This week's practice days for a player (RotoWire, NFL): [{ date, day, status }], oldest first. */
+  w.practiceOf = (playerId) => w.rw.practice.get(String(playerId)) || null
+  /** RotoWire's forecast for a game (NFL), or null. */
+  w.weatherOf = (gameId) => w.rw.weather.get(String(gameId)) || null
+  /** RotoWire's projected stats for a player this week, by market, or null. */
+  w.outsideOf = (playerId) => w.rw.projections.get(String(playerId)) || null
+
+  /**
+   * RotoWire's layer, rebuilt (rotowire/apply.js buildOverlay). The analytics move only when
+   * something they read changed; the news is kept either way.
+   */
+  w.setRotowire = (o) => {
+    const sig = rwSig(o)
+    w.rw.news = o.news || new Map()
+    w.rw.latest = o.latest || []
+    w.rw.matched = o.matched || null
+    w.rw.at = o.at || Date.now()
+    if (sig === w.rw.sig) return false
+    Object.assign(w.rw, { injuries: o.injuries, gameday: o.gameday, practice: o.practice, weather: o.weather, projections: o.projections, sig })
+    w.bump()
+    return true
+  }
+
   w.injuryOf = (playerId) => {
     const p = w.players.get(String(playerId))
-    const list = p ? w.injuries.get(p.teamId) || [] : []
+    const list = p ? w.allInjuries().get(p.teamId) || [] : []
     const hit = list.find((i) => i.athleteId === String(playerId))
-    return hit ? { status: hit.status, severity: injurySeverity(hit.status), detail: hit.detail } : p?.injury ? { status: p.injury, severity: injurySeverity(p.injury) } : null
+    const practice = w.practiceOf(playerId)
+    if (hit) return { status: hit.status, severity: injurySeverity(hit.status), detail: hit.detail, ...(practice ? { practice } : {}), ...(hit.inactive ? { inactive: true } : {}), ...(hit.source === 'rotowire' ? { source: 'rotowire' } : {}) }
+    // active on game day: whatever his roster entry still says, he's playing
+    if (w.rw.gameday.get(String(playerId))?.active) return null
+    return p?.injury ? { status: p.injury, severity: injurySeverity(p.injury) } : null
   }
 
   // ---- persistence -------------------------------------------------------------------------
@@ -255,6 +298,20 @@ export function createWarehouse() {
   }
 
   return w
+}
+
+/** A short fingerprint of what the analytics read from RotoWire (statuses, practice, forecasts, projections). */
+function rwSig(o) {
+  const parts = []
+  for (const [k, v] of o.injuries || []) parts.push(`i${k}:${v.status}:${v.detail || ''}`)
+  for (const [k, v] of o.gameday || []) parts.push(`g${k}:${v.active ? 1 : 0}`)
+  for (const [k, v] of o.practice || []) parts.push(`p${k}:${v.map((d) => d.status).join(',')}`)
+  for (const [k, v] of o.weather || []) parts.push(`w${k}:${v.wind}:${v.precip}:${v.dome}:${v.condition}:${v.tempLow}:${v.tempHigh}`)
+  for (const [k, v] of o.projections || []) parts.push(`j${k}:${Object.entries(v).map(([m, x]) => `${m}${Math.round(x * 10)}`).join(',')}`)
+  let h = 2166136261
+  const str = parts.sort().join('|')
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619)
+  return `${parts.length}:${(h >>> 0).toString(36)}`
 }
 
 function gameSig(g) {

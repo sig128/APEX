@@ -126,7 +126,8 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
   r.get('/status', { tier: t('status'), cache: C(5) }, () => {
     const s = engine.status()
     const u = s.tendencies
-    return { season: s.season, week: s.week, games: s.games, live: s.live, props: s.props, players: s.players, logs: s.logs, wanted: s.wanted, at: s.at, failing: s.failing, mode: s.mode, version: s.version, odds: s.odds?.enabled || false, usage: u ? { on: u.on, through: u.through, at: u.at, players: u.players, failing: Boolean(u.failed) } : undefined }
+    const rw = s.rotowire
+    return { season: s.season, week: s.week, games: s.games, live: s.live, props: s.props, players: s.players, logs: s.logs, wanted: s.wanted, at: s.at, failing: s.failing, mode: s.mode, version: s.version, odds: s.odds?.enabled || false, usage: u ? { on: u.on, through: u.through, at: u.at, players: u.players, failing: Boolean(u.failed) } : undefined, rotowire: rw ? { on: rw.on, feeds: Object.fromEntries(Object.entries(rw.feeds || {}).map(([k, f]) => [k, { status: f.status, at: f.at, n: f.n, ...(rw.matched?.[k] ? { matched: rw.matched[k].matched, missed: rw.matched[k].missed } : {}), ...(f.shape ? { shape: f.shape } : {}) }])) } : undefined }
   })
   r.get('/week', { tier: t('week'), cache: C(5, 5, 20) }, () => views.strip())
   // A fresh serverless instance has no game logs yet, so its board is empty. The request then
@@ -240,6 +241,14 @@ export function createNflRouter(engine, { ai = NO_AI, auth = defaultAuthInstance
     ctx.cache = { maxAge: m.paid ? 0 : 20, priv: true }
     const out = await engine.signals.view()
     return m.paid ? { ...out, locked: false } : { sport: out.sport, at: out.at, locked: true, count: out.live.length, record: out.record }
+  })
+
+  /** RotoWire's latest on one player (when that layer is on): headlines for everyone, the notes for members. */
+  r.get('/players/:id/news', { selfAuth: true }, async (ctx) => {
+    if (!/^\d{1,12}$/.test(String(ctx.params.id))) throw new ApiError(400, 'bad_player', 'Bad player id.')
+    const m = await memberOf(ctx.req)
+    ctx.cache = { maxAge: m.paid ? 30 : 60, priv: true }
+    return { id: String(ctx.params.id), locked: !m.paid, news: views.newsFor(ctx.params.id, { member: m.paid, limit: 4 }) }
   })
 
   /** Lineup and injury news: every change on the report, with notes on what it means (members). */

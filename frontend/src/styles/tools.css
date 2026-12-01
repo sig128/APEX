@@ -4379,6 +4379,90 @@ a.tick__link:focus-visible {
   width: 70%;
 }
 
+/* RotoWire's headlines in the news section (when the server has a RotoWire key) */
+.news-item--rw {
+  grid-template-columns: 36px 1fr;
+}
+.news-item__head {
+  font-weight: 700;
+  color: var(--chalk);
+}
+.news-item__who {
+  margin: 2px 0 0;
+  font-size: var(--t-xs);
+  color: var(--chalk-3);
+}
+.news-src {
+  margin: 8px 0 0;
+  font-size: var(--t-xs);
+  color: var(--chalk-3);
+}
+
+/* ---- A player's latest news (prop and player pages) ----------------------------------------- */
+.pnews {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--seat);
+  border-radius: var(--r-m);
+  background: rgba(3, 6, 5, 0.35);
+}
+.pnews__h {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--chalk);
+}
+.pnews__list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pnews__item + .pnews__item {
+  padding-top: 12px;
+  border-top: 1px solid var(--seat);
+}
+.pnews__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0;
+  color: var(--chalk);
+  line-height: 1.35;
+}
+.pnews__when {
+  margin-left: auto;
+  font-size: var(--t-xs);
+  color: var(--chalk-3);
+  white-space: nowrap;
+}
+.pnews__note,
+.pnews__analysis {
+  margin: 5px 0 0;
+  font-size: var(--t-s);
+  line-height: 1.5;
+  color: var(--chalk-2);
+  max-width: 70ch;
+}
+.pnews__analysis {
+  color: var(--chalk);
+}
+.pnews__lock {
+  margin: 10px 0 0;
+  font-size: var(--t-s);
+  color: var(--chalk-2);
+}
+.pnews__lock a {
+  color: var(--link);
+}
+.pnews__src {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--chalk-3);
+}
+
 /* ---- Alerts on this device ----------------------------------------------------------------- */
 .push {
   display: grid;

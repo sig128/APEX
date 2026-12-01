@@ -6,6 +6,8 @@
 // context ("info"); the summary adds them up in one line.
 import { outcome } from './core.js'
 import { ordinal } from './defense.js'
+import { weatherNote } from './weather.js'
+import { poissonAtLeast } from '../../lib/stats.js'
 
 const round1 = (x) => Math.round(x * 10) / 10
 /** Thirds of the league by how much of this stat a defense allows (rank 1 allows the most). */
@@ -15,7 +17,9 @@ const TIER_WORDS = {
   mid: (noun) => `defenses near the league average in ${noun} allowed`,
   tough: (noun) => `defenses that allow few ${noun}`,
 }
-const TAGS = { split: 'the record vs defenses like this', matchup: 'the matchup', h2h: 'head to head', projection: 'the projection', trend: 'recent trend', boost: 'an injury', venue: 'home/away', form: 'recent form', sample: 'a thin sample' }
+const TAGS = { split: 'the record vs defenses like this', matchup: 'the matchup', h2h: 'head to head', projection: 'the projection', trend: 'recent trend', boost: 'an injury', venue: 'home/away', form: 'recent form', sample: 'a thin sample', weather: 'the weather', practice: 'his practice week', outside: 'RotoWire’s projection' }
+const practiceWords = (days) => days.map((d) => `${d.status === 'DNP' ? 'did not practice' : d.status === 'Limited' ? 'limited' : d.status === 'Full' ? 'full' : String(d.status).toLowerCase()}${d.day ? ` ${d.day}` : ''}`).join(', ')
+
 
 function rateTone(hits, n, strong = 0.65, weak = 0.4) {
   if (!n) return 'info'
@@ -51,7 +55,7 @@ function list(words) {
  * matchup: matchupFor() for tonight's opponent. dvp: the league's defense-vs-position table.
  * Returns { notes: [{ key, tone, text }], read: { lean, label, text } | null }, notes most telling first.
  */
-export function propNotes({ rows, line, side, oneSided = false, matchup, dvp, opp, windows = [], proj, boost, move, noun, statNoun, groupName, short }) {
+export function propNotes({ rows, line, side, oneSided = false, matchup, dvp, opp, windows = [], proj, boost, move, noun, statNoun, groupName, short, market = null, weather = null, weatherFx = 0, practice = null, listed = null, outside = null, prob = null }) {
   const notes = []
   const add = (key, tone, text, weight) => notes.push({ key, tone, text, weight })
   const recent = rows.slice(-20)
@@ -130,6 +134,41 @@ export function propNotes({ rows, line, side, oneSided = false, matchup, dvp, op
 
   // 8. the line moving
   if (move?.delta) add('move', 'info', `The line has moved ${move.delta > 0 ? 'up' : 'down'} from ${move.open} to ${line} since it opened.`, 1)
+
+  // 8a. the forecast (NFL, RotoWire): wind, rain or snow at an outdoor game
+  const wx = weatherNote({ market, side, read: weather, effect: weatherFx, oneSided })
+  if (wx) add(wx.key, wx.tone, wx.text, wx.weight)
+
+  // 8b. his practice week (NFL, RotoWire): sitting out the last one is the warning sign
+  if (practice?.length) {
+    const last = practice.at(-1)
+    const hurt = listed === 'questionable' || listed === 'doubtful'
+    const under = side === 'u' && !oneSided
+    const week = practiceWords(practice)
+    const cap = `${week[0].toUpperCase()}${week.slice(1)}`
+    if (last.status === 'DNP') add('practice', under ? (hurt ? 'for' : 'info') : 'against', `Practice this week: ${cap}. Missing the last one makes it a real question whether ${short} plays, and how much.`, 4.5)
+    else if (last.status === 'Limited' && hurt) add('practice', under ? 'info' : 'against', `Practice this week: ${cap}. Listed ${listed} and limited at the end of the week.`, 2.5)
+    else if (last.status === 'Full' && practice.some((d) => d.status !== 'Full')) add('practice', 'info', `Practice this week: ${cap}. Finishing the week with a full practice is a good sign.`, 1.5)
+  }
+
+  // 8c. another projection (RotoWire's, when that layer is on)
+  if (outside && Number.isFinite(outside.value)) {
+    const v = outside.value
+    if (oneSided) {
+      const fixed = line >= 1.5 ? 2 : 1
+      const chance = poissonAtLeast(Math.max(0, v), fixed)
+      const vs = Number.isFinite(prob) ? chance - prob : 0
+      const tone = vs > 0.05 ? 'for' : vs < -0.05 ? 'against' : 'info'
+      add('outside', tone, `${outside.name} projects ${round1(v) === 0 ? 'no' : v.toFixed(2)} touchdowns${v > 0 ? `, about a ${Math.round(chance * 100)}% chance of ${fixed === 2 ? 'two or more' : 'one'}` : ''}.`, tone === 'info' ? 1.5 : 3)
+    } else if (Number.isFinite(line)) {
+      const diff = v - line
+      const room = Math.max(0.3, Math.abs(line) * 0.06)
+      const margin = side === 'u' ? -diff : diff
+      const tone = margin > room ? 'for' : margin < -room ? 'against' : 'info'
+      const where = Math.abs(diff) < 0.05 ? 'right on the line' : `${round1(Math.abs(diff))} ${diff > 0 ? 'above' : 'below'} the line`
+      add('outside', tone, `${outside.name} projects ${round1(v).toFixed(1)}, ${where}.`, tone === 'info' ? 1.5 : 3)
+    }
+  }
 
   // 9. not much to go on
   if (rows.length < 6) add('sample', 'against', `Only ${rows.length} games of history for this stat.`, 2)

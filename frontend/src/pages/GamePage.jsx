@@ -125,10 +125,30 @@ function Scoreboard({ data }) {
       <p className="scoreboard__venue">
         {venue?.name}
         {venue?.city ? `, ${venue.city}` : ''}
-        {venue?.indoor ? ' (indoors)' : weather?.temp != null ? `, ${weather.temp}°F${weather.gust ? `, gusts ${weather.gust} mph` : ''}${weather.precip ? `, ${weather.precip}% rain` : ''}` : ''}
+        {weatherText(weather, venue)}
       </p>
+      {weather?.level > 0 && (
+        <p className={`scoreboard__wx is-${weather.level}`}>
+          {weather.level >= 2 ? 'Strong' : 'Some'} {weather.wind >= 15 ? 'wind' : 'weather'} in the forecast: passing and kicking props project lower, rushing attempts a little higher.
+        </p>
+      )}
     </header>
   )
+}
+
+/** ", 52°F, wind 23 mph, 20% chance of rain": RotoWire's forecast when it's on, else ESPN's. */
+function weatherText(w, venue) {
+  if (w?.dome || (w?.source !== 'RotoWire' && venue?.indoor)) return ' (indoors)'
+  if (!w) return ''
+  if (w.source === 'RotoWire') {
+    const bits = []
+    const t = w.temp ?? (w.tempLow != null && w.tempHigh != null ? Math.round((w.tempLow + w.tempHigh) / 2) : null)
+    if (t != null) bits.push(`${t}°F`)
+    if (w.wind != null) bits.push(w.wind === 0 ? 'calm' : `wind ${Math.round(w.wind)} mph`)
+    if (w.precip >= 20) bits.push(`${Math.round(w.precip)}% chance of ${/snow|flurr|sleet/i.test(w.condition || '') ? 'snow' : 'rain'}`)
+    return bits.length ? `, ${bits.join(', ')}` : ''
+  }
+  return w.temp != null ? `, ${w.temp}°F${w.gust ? `, gusts ${w.gust} mph` : ''}${w.precip ? `, ${w.precip}% rain` : ''}` : ''
 }
 
 function Side({ t, side, score, home = false }) {

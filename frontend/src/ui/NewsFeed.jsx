@@ -46,7 +46,8 @@ export function NewsFeed({ sport }) {
   const { user } = useAuth()
   const { data } = useApi(`${apiOf(sport)}/news${user ? '?u=1' : ''}`, { maxAgeMs: 60_000, pollMs: 120_000 })
   const [more, setMore] = useState(false)
-  if (!data || (!data.changes.length && !data.report.length)) return null
+  const latest = data?.latest || []
+  if (!data || (!data.changes.length && !data.report.length && !latest.length)) return null
   const report = more ? data.report : data.report.slice(0, 6)
   return (
     <Section id="news" title="Lineup & injury news">
@@ -63,6 +64,27 @@ export function NewsFeed({ sport }) {
               <Item key={`${x.id}-${x.at}-${i}`} x={x} locked={data.locked} />
             ))}
           </ul>
+        </>
+      )}
+      {latest.length > 0 && (
+        <>
+          <p className="news-k">Latest news</p>
+          <ul className="news-list">
+            {latest.slice(0, 6).map((n) => (
+              <li key={n.id} className="news-item news-item--rw">
+                <Headshot src={n.player?.headshot} name={n.player?.name || ''} size={36} className="news-item__img" />
+                <div className="news-item__body">
+                  <p className="news-item__top">
+                    <span className="news-item__head">{n.headline}</span>
+                    <span className="news-item__when">{since(n.at)}</span>
+                  </p>
+                  {n.player && <p className="news-item__who">{n.player.name}</p>}
+                  {n.notes && <p className="news-item__note">{n.notes}</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="news-src">News from RotoWire.</p>
         </>
       )}
       {report.length > 0 && (

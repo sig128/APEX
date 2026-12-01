@@ -1978,6 +1978,25 @@ code {
   font-size: 13px;
   color: var(--chalk-3);
 }
+/* a forecast that moves the props (RotoWire): said once, under the venue */
+.scoreboard__wx {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--chalk-2);
+}
+.scoreboard__wx::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: #ffc24a;
+  vertical-align: 1px;
+}
+.scoreboard__wx.is-3::before {
+  background: var(--flag);
+}
 .winbar {
   margin-top: 14px;
   display: grid;
@@ -2236,6 +2255,15 @@ code {
 }
 .prop-head__inj.is-out {
   color: var(--flag);
+}
+/* his practice week (RotoWire, NFL): missing the last one is flagged */
+.prop-head__prac {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--chalk-2);
+}
+.prop-head__prac.is-DNP {
+  color: #ffd27a;
 }
 .prop-read {
   display: grid;
@@ -6973,6 +7001,78 @@ html.is-native {
   display: grid;
   gap: 16px;
   max-width: 980px;
+}
+
+/* admin, Tools: the RotoWire key and what it opens */
+.adm-feeds__lede {
+  margin-top: 0;
+}
+.adm-feeds__key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 14px 0 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-m);
+  border: 1px solid var(--seat);
+  background: rgba(3, 6, 5, 0.35);
+}
+.adm-feeds__key p {
+  margin: 0;
+}
+.adm-feeds__form {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  max-width: 640px;
+}
+@media (min-width: 760px) {
+  .adm-feeds__form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+}
+.adm-feeds__check,
+.adm-feeds__now {
+  margin-top: 16px;
+}
+.adm-feeds__h4 {
+  margin: 22px 0 0;
+  font: 700 15px/1.2 var(--font-ui);
+  color: var(--chalk-2);
+}
+.adm-feeds__res.is-ok {
+  color: var(--lime);
+  font-weight: 700;
+}
+.adm-feeds__res.is-off {
+  color: var(--chalk-3);
+}
+.adm-feeds__res.is-bad {
+  color: #ffb3b3;
+  font-weight: 600;
+}
+.adm-feeds__cell.is-denied,
+.adm-feeds__cell.is-off {
+  color: var(--chalk-3);
+}
+.adm-feeds__cell.is-error,
+.adm-feeds__cell.is-refused {
+  color: #ffb3b3;
+}
+.adm-feeds__shape {
+  margin-top: 4px;
+}
+.adm-feeds__shape summary {
+  cursor: pointer;
+  color: var(--chalk-3);
+  font-size: 13px;
+}
+.adm-feeds__shape p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
 }
 .adm-edge__main,
 .adm-edge__side,

@@ -9,6 +9,7 @@ import { noVig, americanToProb } from '../../lib/odds.js'
 import { normalOver, poissonAtLeast } from '../../lib/stats.js'
 import { round, clamp, mean } from '../../lib/util.js'
 import { teamPointRows } from './teams.js'
+import { weatherEffect } from './weather.js'
 import * as football from '../../sports/football.js'
 
 /** Teammates who are out (or doubtful) and actually mattered: they show up in recent games. */
@@ -70,6 +71,23 @@ export function calibrate(raw, { implied = null, anchor = null, oneSided = false
   return clamp(a + (raw - a) * k, 0.03, 0.97)
 }
 
+// how much another projection (RotoWire's) counts in ours: more for touchdowns, where the week's
+// news (red-zone role, the depth chart) matters most and the game logs say least
+const OUTSIDE_W = { anyTd: 0.35, td2: 0.35, passTd: 0.3 }
+/** Whether the other projection backs this side: 'agree', 'against' or 'neutral' (the read's rule). */
+export function outsideVerdict(value, { line, side, oneSided = false, prob = null }) {
+  if (!Number.isFinite(value)) return null
+  if (oneSided) {
+    if (!Number.isFinite(prob)) return 'neutral'
+    const d = poissonAtLeast(Math.max(0, value), line >= 1.5 ? 2 : 1) - prob
+    return d > 0.05 ? 'agree' : d < -0.05 ? 'against' : 'neutral'
+  }
+  const diff = value - line
+  const room = Math.max(0.3, Math.abs(line) * 0.06)
+  const margin = side === 'u' ? -diff : diff
+  return margin > room ? 'agree' : margin < -room ? 'against' : 'neutral'
+}
+
 function priceFor(ctx, playerId, market, line) {
   const p = ctx.prices?.get?.(`${playerId}:${market}:${line}`)
   if (!p) return null
@@ -103,7 +121,13 @@ export function buildPropRow({ player, market, line, side, game, ctx, meta = {} 
     const lift = withoutAvg / allAvg - 1
     if (lift > 0.05 && (!boost || lift > boost.lift)) boost = { teammateId: a.id, teammate: a.name, short: a.short, status: a.status, games: sub.length, withoutAvg: round(withoutAvg, 1), avg: round(allAvg, 1), lift: round(lift, 3) }
   }
-  const prob = apexOverProb(rows, market, line, { matchup: matchup?.nudge || 0, boost: boost ? clamp(boost.lift * 0.5, 0, 0.15) : 0 })
+  // the forecast (NFL, RotoWire) and RotoWire's projection for him, when that layer is on
+  const wx = game && ctx.weatherOf ? ctx.weatherOf(game.id) : null
+  const wxFx = weatherEffect(market, wx)
+  const theirs = ctx.outsideOf ? ctx.outsideOf(player.id) : null
+  const ov = theirs ? (theirs[market] ?? (market === 'td2' ? theirs.anyTd : undefined)) : undefined
+  const outside = Number.isFinite(ov) ? { value: ov, w: OUTSIDE_W[market] ?? 0.25 } : null
+  const prob = apexOverProb(rows, market, line, { matchup: matchup?.nudge || 0, boost: boost ? clamp(boost.lift * 0.5, 0, 0.15) : 0, weather: wxFx, outside })
   if (!prob) return null
   let s = side
   if (mk.oneSided) s = 'o'
@@ -149,6 +173,9 @@ export function buildPropRow({ player, market, line, side, game, ctx, meta = {} 
   const id = propId(player.id, market, s, line)
   const move = meta.open != null && meta.open !== line ? { open: meta.open, delta: round(line - meta.open, 1) } : null
   const statNoun = matchup ? fam.NOUN?.[matchup.stat] || MARKETS[matchup.stat]?.long?.toLowerCase() || matchup.stat : ''
+  // his practice week and where he is on the report (RotoWire, NFL)
+  const practice = ctx.practiceOf ? ctx.practiceOf(player.id) : null
+  const listed = practice ? injurySeverity((ctx.injuriesByTeam.get(player.teamId) || []).find((i) => i.athleteId === player.id)?.status) : null
   // the read: hit rate weighed against tonight's matchup, in a few plain sentences
   const { notes, read } = propNotes({
     rows,
@@ -166,6 +193,13 @@ export function buildPropRow({ player, market, line, side, game, ctx, meta = {} 
     statNoun,
     groupName: matchup ? fam.GROUP_NAMES?.[matchup.group] || `${matchup.group}s` : '',
     short: player.short || player.name,
+    market,
+    weather: wx,
+    weatherFx: wxFx,
+    practice,
+    listed,
+    outside: outside ? { value: outside.value, name: 'RotoWire' } : null,
+    prob: p,
   })
   return {
     id,
@@ -221,6 +255,11 @@ export function buildPropRow({ player, market, line, side, game, ctx, meta = {} 
     implied: implied != null ? round(implied, 4) : null,
     edge: implied != null ? round(edge, 4) : null,
     updated: meta.updated || null,
+    // what the weather does to it (outdoor NFL games with wind, rain or snow), his practice week,
+    // and RotoWire's projection with whether it backs this side
+    weather: wx && !wx.indoor && wxFx ? { level: wx.level, wind: wx.wind, precip: wx.precip, snow: wx.snow, text: wx.text, effect: round(wxFx, 3) } : null,
+    practice: practice?.length ? practice.map((d) => ({ day: d.day, status: d.status })) : null,
+    outside: outside ? { src: 'RotoWire', proj: round(outside.value, 2), v: outsideVerdict(outside.value, { line, side: s, oneSided: Boolean(mk.oneSided), prob: p }) } : null,
     notes,
     read,
   }

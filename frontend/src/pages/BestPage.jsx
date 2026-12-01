@@ -123,6 +123,7 @@ function BestList({ sport }) {
               Usage, snaps and play-by-play: <a href="https://github.com/nflverse" target="_blank" rel="noopener noreferrer">nflverse</a>. Snap counts via Pro Football Reference.
             </p>
           )}
+          {data.layers?.outside && <p className="best__src muted small">Projections, weather and practice reports: RotoWire.</p>}
         </>
       )}
     </div>

@@ -119,8 +119,17 @@ export function certifyLeg(row, { now = Date.now(), injury = null } = {}) {
 
   const sev = injury?.severity || null
   const role = row.role ?? 1
-  const roleOk = role >= RULES.roleMin && !SEVERE.has(sev)
-  add('role', 'Role and status', roleOk ? 'pass' : 'fail', SEVERE.has(sev) ? `On the injury report: ${injury.status}` : `Role ${Math.round(role * 100)}/100${role < RULES.roleMin ? ' (snaps or targets not steady)' : ', steady'}${sev === 'probable' ? '; listed probable' : ''}`)
+  // his last practice this week (RotoWire, NFL): missing it is as good as a question mark
+  const prac = row.practice?.length ? row.practice[row.practice.length - 1] : null
+  const dnp = prac?.status === 'DNP'
+  const roleOk = role >= RULES.roleMin && !SEVERE.has(sev) && !dnp
+  add('role', 'Role and status', roleOk ? 'pass' : 'fail', SEVERE.has(sev) ? `On the injury report: ${injury.status}` : dnp ? `Did not practice${prac.day ? ` ${prac.day}` : ''}` : `Role ${Math.round(role * 100)}/100${role < RULES.roleMin ? ' (snaps or targets not steady)' : ', steady'}${sev === 'probable' ? '; listed probable' : ''}`)
+
+  // the forecast (RotoWire, NFL), only when there's weather to speak of at an outdoor game
+  if (row.weather?.effect) {
+    const against = (row.weather.effect < 0) === (row.side !== 'u' || Boolean(row.oneSided))
+    add('weather', 'Weather', against && row.weather.level >= 2 ? 'fail' : 'pass', `${row.weather.text || 'Weather in the forecast'}: ${against ? 'pushes against this side' : 'pushes toward this side'} (${Math.round(Math.abs(row.weather.effect) * 100)}% on the projection)`)
+  }
 
   // a line that moved against the side since it opened: the respected money is on the other side
   let mkt = 'pass'

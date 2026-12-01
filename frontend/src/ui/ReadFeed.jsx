@@ -31,9 +31,11 @@ export function ReadFeed({ p }) {
           ))}
         </ul>
       )}
+      {p.notes?.some((n) => RW_NOTES.has(n.key)) && <p className="read-feed__src">Forecast, practice and projection notes: RotoWire.</p>}
     </section>
   )
 }
+const RW_NOTES = new Set(['weather', 'practice', 'outside'])
 
 const VERDICT = { agree: 'His usage backs it', against: 'His usage is against it', neutral: 'His usage has no strong lean' }
 

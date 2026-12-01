@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { adminApi } from './adminApi.js'
 import { ago } from '../lib/format.js'
 import { LEAGUE, dayLabel } from './numbers.js'
+import { Feeds } from './Feeds.jsx'
 
 export function Tools({ data, onChanged, onLocked }) {
   const [form, setForm] = useState({ email: '', plan: 'pro', days: '30', note: '' })
@@ -130,6 +131,7 @@ export function Tools({ data, onChanged, onLocked }) {
         )}
         <p className="adm-note">Lines are saved whenever someone opens a league, and once a day in the late morning (Eastern) by a scheduled run, which also grades finished games.</p>
       </section>
+      <Feeds onLocked={onLocked} />
     </div>
   )
 }

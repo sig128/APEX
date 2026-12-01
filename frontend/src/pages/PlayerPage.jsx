@@ -5,6 +5,7 @@ import { shortDate, clock } from '../lib/format.js'
 import { Headshot, TeamLogo } from '../ui/Img.jsx'
 import { PropRow } from '../ui/PropRow.jsx'
 import { Skeleton, ErrorBox, Section, Empty, InjChip } from '../ui/Bits.jsx'
+import { PlayerNews, practiceLine } from '../ui/PlayerNews.jsx'
 import { useSport, apiOf, sp, sportInfo } from '../lib/sport.js'
 
 const COLS = {
@@ -88,8 +89,10 @@ export function PlayerPage() {
           ) : (
             data.injury && <p className={`prop-head__inj is-${data.injury.severity}`}>{data.injury.status}</p>
           )}
+          {data.practice?.length > 0 && <p className={`prop-head__prac is-${data.practice[data.practice.length - 1].status}`}>Practice this week: {practiceLine(data.practice)}</p>}
         </div>
       </header>
+      <PlayerNews sport={sport} playerId={pl.id} name={pl.short || pl.name} />
       <Section id="player-props" title={sportInfo(sport).calendar === 'week' ? 'This week’s props' : 'Props on the board'}>
         {data.props.length ? (
           <div className="prop-list">

@@ -11,6 +11,8 @@ import { log, errText } from './src/lib/log.js'
 import { ApiError, clientIp } from './src/lib/router.js'
 import { createEngine, oddsLeagues } from './src/nfl/engine.js'
 import { createNflverse } from './src/nfl/tendencies/index.js'
+import { createRotowire } from './src/rotowire/index.js'
+import { feedsAdminRoutes } from './src/rotowire/routes.js'
 import { createNflRouter } from './src/nfl/routes.js'
 import { SPORTS, SPORT_KEYS } from './src/sports/index.js'
 import { createBilling } from './src/billing/service.js'
@@ -195,6 +197,9 @@ export function createApexApp({
   // the usage and coaching layer's data (nflverse). Off when the app is handed its own http
   // (tests, offline fixtures) unless one is passed; APEX_TENDENCIES=off switches it off.
   nflverse,
+  // RotoWire: the key from the admin page (kept in the store) or ROTOWIRE_API_KEY. Tests pass
+  // their own client; APEX_ROTOWIRE=off switches the layer off.
+  rotowire: rotowireIn,
   now,
 } = {}) {
   const app = express()
@@ -220,13 +225,14 @@ export function createApexApp({
     oddsApiKey = null
   }
   const tendencies = nflverse !== undefined ? nflverse : httpIn || process.env.APEX_TENDENCIES === 'off' ? null : createNflverse()
-  const engine = createEngine({ mode: engineMode, http, store: engineStore, hub, oddsApiKey, tendencies, ...(now ? { now } : {}) })
+  const rotowire = rotowireIn !== undefined ? rotowireIn : process.env.APEX_ROTOWIRE === 'off' ? null : createRotowire({ http, store: engineStore, ...(now ? { now } : {}) })
+  const engine = createEngine({ mode: engineMode, http, store: engineStore, hub, oddsApiKey, tendencies, rotowire, ...(now ? { now } : {}) })
   // the other leagues: same engine and analytics, their own live hub, started on first use
   const engines = { nfl: engine }
   for (const key of enabledSports()) {
     if (key === 'nfl') continue
     const h = createHub({ maxClients: envInt('APEX_MAX_STREAMS_OTHER', process.env.K_SERVICE ? 60 : process.env.VERCEL ? 120 : 600, { min: 1, max: 100_000 }), maxPerOwner: envInt('APEX_MAX_STREAMS_PER_IP', 6, { min: 1, max: 1000 }) })
-    engines[key] = createEngine({ mode: engineMode === 'daemon' ? 'lazy' : engineMode, http, store: engineStore, hub: h, sport: key, oddsApiKey, ...(now ? { now } : {}) })
+    engines[key] = createEngine({ mode: engineMode === 'daemon' ? 'lazy' : engineMode, http, store: engineStore, hub: h, sport: key, oddsApiKey, rotowire, ...(now ? { now } : {}) })
   }
   const billing = billingIn || createBilling({ getFirestore, store: engineStore, lookupUid: lookupUidByEmail, ...(now ? { now } : {}) })
   const access = createAccess({ auth, billing })
@@ -267,6 +273,8 @@ export function createApexApp({
   // our formulas against the language model on props already graded (/admin/model-test)
   const modelTest = createModelTest({ store: engineStore, ai, leagues: Object.keys(engines), ...(now ? { now } : {}) })
   app.use('/api/admin/model-test', modelTestRoutes({ lock, test: modelTest }))
+  // the data feeds behind the admin password: the RotoWire key, and what it opens
+  if (rotowire) app.use('/api/admin/feeds', feedsAdminRoutes({ lock, rotowire, engines }))
   // the consent screen's record, the onboarding tour's counts, feedback to the team's inbox
   const members = createMembers({ store: engineStore, mail: createMailer(), ...(now ? { now } : {}) })
   app.use('/api/members', membersRoutes({ members, access }))

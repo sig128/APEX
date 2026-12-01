@@ -43,6 +43,11 @@ export const PROFILES = {
     // a leg whose usage (share of targets or carries, snaps, how his offense plays) points the
     // other way stays out
     usageAgainst: false,
+    // RotoWire's layer (when it's on): the strongest wind or snow it lets in against a leg, a
+    // player who missed his last practice, RotoWire's projection on the other side
+    weatherMax: 1,
+    practiceDnp: false,
+    outsideAgainst: false,
     perGame: 2,
     markets: 'core',
   },
@@ -59,6 +64,9 @@ export const PROFILES = {
     questionable: false,
     moveAgainst: true,
     usageAgainst: true,
+    weatherMax: 2,
+    practiceDnp: false,
+    outsideAgainst: true,
     perGame: 3,
     markets: 'core',
   },
@@ -75,6 +83,9 @@ export const PROFILES = {
     questionable: true,
     moveAgainst: true,
     usageAgainst: true,
+    weatherMax: 3,
+    practiceDnp: true,
+    outsideAgainst: true,
     perGame: 4,
     markets: 'all',
   },
@@ -141,6 +152,11 @@ export const tooShort = (p) => playableAt(p) <= RULES.maxFavorite
  * offense plays agreeing with the side, or not. Injury news, a line moving away and (where the
  * profile allows them) the less familiar markets cost.
  */
+/** The forecast pushes against this side (a lower projection hurts overs and yes-only bets). */
+export const weatherAgainst = (r) => Boolean(r.weather?.effect) && (r.weather.effect < 0) === (r.side !== 'u' || Boolean(r.oneSided))
+/** His last practice this week (RotoWire, NFL): 'DNP', 'Limited', 'Full' or null. */
+export const lastPractice = (r) => (r.practice?.length ? r.practice[r.practice.length - 1].status : null)
+
 export function supportOf(r, { now = Date.now(), injury = null, core = null } = {}) {
   const conf = clamp01(((r.sample ?? 0) - 4) / 16)
   const role = clamp01(((r.role ?? 0.8) - 0.4) / 0.6)
@@ -156,6 +172,13 @@ export function supportOf(r, { now = Date.now(), injury = null, core = null } = 
   // the second layer: the game logs' case above, the usage's here
   const usage = r.tend?.v === 'agree' ? 1 : r.tend?.v === 'against' ? 0 : r.tend ? 0.5 : null
   if (usage != null) q = 0.82 * q + 0.18 * usage
+  // a third voice when RotoWire's layer is on: its projection for him
+  const theirs = r.outside?.v === 'agree' ? 1 : r.outside?.v === 'against' ? 0 : r.outside ? 0.5 : null
+  if (theirs != null) q = 0.88 * q + 0.12 * theirs
+  if (weatherAgainst(r)) q -= 0.03 * (r.weather.level || 1)
+  const prac = lastPractice(r)
+  if (prac === 'DNP') q -= 0.12
+  else if (prac === 'Limited' && (injury?.severity === 'questionable' || injury?.severity === 'doubtful')) q -= 0.05
   if (movedAgainst(r)) q -= 0.08
   if (core && !core.has(r.market)) q -= 0.12
   const sev = injury?.severity
@@ -194,7 +217,7 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
   const avoidSubjects = new Set(avoid.map((id) => String(id).split('.')[0]).filter(Boolean))
   const targetDec = 1 + target / 100
   const targetLn = Math.log(targetDec)
-  const funnel = { scanned: 0, injury: 0, oneSided: 0, markets: 0, sample: 0, role: 0, chance: 0, short: 0, market: 0, usage: 0, avoided: 0, eligible: 0, priced: 0, agree: 0 }
+  const funnel = { scanned: 0, injury: 0, oneSided: 0, markets: 0, sample: 0, role: 0, chance: 0, short: 0, market: 0, usage: 0, weather: 0, practice: 0, outside: 0, avoided: 0, eligible: 0, priced: 0, agree: 0 }
 
   // ---- the legs the person keeps ----
   const keep = keepRows.map((r) => ({ r, p: r.prob, q: supportOf(r, { now, injury: r.playerId ? injuryOf(r.playerId) : null, core: coreSet }), dec: priceOf(r) != null ? decOf(priceOf(r)) : null, subject: subjectOf(r), kept: true, inj: r.playerId ? injuryOf(r.playerId) : null }))
@@ -256,6 +279,18 @@ export function buildParlays(rows, { risk = 'balanced', legs: n = 3, target = 40
     }
     if (!P.usageAgainst && r.tend?.v === 'against') {
       funnel.usage++
+      continue
+    }
+    if (weatherAgainst(r) && (r.weather.level || 0) > (P.weatherMax ?? 3)) {
+      funnel.weather++
+      continue
+    }
+    if (!P.practiceDnp && lastPractice(r) === 'DNP') {
+      funnel.practice++
+      continue
+    }
+    if (!P.outsideAgainst && r.outside?.v === 'against') {
+      funnel.outside++
       continue
     }
     if (r.tend?.v === 'agree') funnel.agree++
@@ -493,6 +528,9 @@ function shortReason(f, { need, n, P, players, gameId, kept, left = 0 }) {
   const out = [`${pass}, and ${needs}.`]
   if (f.chance) out.push(`${f.chance} ${f.chance === 1 ? 'was' : 'were'} under the ${Math.round(P.minProb * 100)}% each leg needs.`)
   if (f.usage) out.push(`${f.usage} had the player’s usage pointing the other way.`)
+  if (f.weather) out.push(`${f.weather} ${f.weather === 1 ? 'was' : 'were'} passing or kicking props in strong wind or snow.`)
+  if (f.practice) out.push(`${f.practice} ${f.practice === 1 ? 'was a player' : 'were players'} who missed the last practice.`)
+  if (f.outside) out.push(`${f.outside} had RotoWire’s projection on the other side of the line.`)
   if (left) out.push(`That’s without the ${who(left)} you left out.`)
   return out.join(' ')
 }

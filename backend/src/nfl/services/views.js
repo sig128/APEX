@@ -13,6 +13,7 @@ import { findLock } from '../analytics/lock.js'
 import { buildParlays } from '../analytics/builder.js'
 import { absences, returnRule, statusTag, returnRecord } from '../analytics/availability.js'
 import { tendencyRead } from '../tendencies/read.js'
+import { weatherRead } from '../analytics/weather.js'
 
 export function createViews(engine) {
   const wh = engine.wh
@@ -36,9 +37,20 @@ export function createViews(engine) {
     return cached('ctx', wh.aVersion, () => {
       const season = engine.season()
       const injuriesByTeam = new Map()
-      for (const [tid, list] of wh.injuries) injuriesByTeam.set(tid, list)
+      for (const [tid, list] of wh.allInjuries()) injuriesByTeam.set(tid, list)
       const dvp = buildDvp({ logs: wh.logs, players: wh.players, season, fam })
-      return { players: wh.players, logs: wh.logs, dvp, injuriesByTeam, prices: wh.priceMap ? wh.priceMap() : wh.prices, season, lastSeason: season - 1, teamAbbr: wh.teamAbbr, fam, sport: S.key }
+      // RotoWire's layer (when its key is on): the forecast for each game, practice weeks, projections
+      const wx = new Map()
+      const weatherOf = (gid) => {
+        const k = String(gid)
+        if (!wx.has(k)) {
+          const w = wh.weatherOf?.(k)
+          const venue = wh.summaries.get(k)?.data?.venue || wh.games.get(k)?.venue || null
+          wx.set(k, w ? weatherRead(w, { indoor: w.dome == null ? (venue?.indoor ?? null) : null }) : null)
+        }
+        return wx.get(k)
+      }
+      return { players: wh.players, logs: wh.logs, dvp, injuriesByTeam, prices: wh.priceMap ? wh.priceMap() : wh.prices, season, lastSeason: season - 1, teamAbbr: wh.teamAbbr, fam, sport: S.key, weatherOf, practiceOf: (id) => wh.practiceOf?.(id) || null, outsideOf: (id) => wh.outsideOf?.(id) || null }
     })
   }
 
@@ -202,6 +214,10 @@ export function createViews(engine) {
       posted: r.posted ?? null,
       // a standard soccer line no sportsbook has posted (research only)
       standard: Boolean(r.standard),
+      // RotoWire's layer, when it's on: the weather's push, the last practice, its projection
+      wx: r.weather ? { level: r.weather.level, wind: r.weather.wind, text: r.weather.text, effect: r.weather.effect } : null,
+      prac: r.practice?.length ? r.practice[r.practice.length - 1] : null,
+      outside: r.outside || null,
       // the bottom line and the most telling note, for lists (the prop page has them all)
       read: r.read || null,
       note: r.notes?.[0] || null,
@@ -291,7 +307,7 @@ export function createViews(engine) {
         total: pool.length,
         markets: [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ key: k, label: (fam.MARKETS[k] || MARKETS[k])?.label || k, n })),
         games: strip().games.filter((g) => g.status?.state === 'pre'),
-        layers: { usage: T ? { source: 'nflverse', season: T.season, through: T.through, at: T.at } : null },
+        layers: { usage: T ? { source: 'nflverse', season: T.season, through: T.through, at: T.at } : null, outside: wh.rw?.projections?.size ? { source: 'RotoWire', at: wh.rw.at || null } : null },
         props: list.map((r) => ({
           ...card(r),
           tend: tendCard(r.tend),
@@ -430,6 +446,34 @@ export function createViews(engine) {
     return w && w.n ? w.hits / w.n : -1
   }
 
+  /** The forecast: ESPN's, with RotoWire's wind, chance of rain and dome on top when that layer is on. */
+  function gameWeather(g, s) {
+    const espn = s?.weather || g.weather || null
+    const rw = wh.weatherOf?.(g.id)
+    if (!rw) return espn
+    const read = weatherRead(rw, { indoor: rw.dome == null ? ((s?.venue || g.venue)?.indoor ?? null) : null })
+    return {
+      ...(espn || {}),
+      temp: espn?.temp ?? read?.temp ?? null,
+      tempLow: rw.tempLow,
+      tempHigh: rw.tempHigh,
+      wind: rw.wind,
+      windText: rw.windText,
+      precip: rw.precip ?? espn?.precip ?? null,
+      condition: rw.condition,
+      dome: read?.indoor || false,
+      level: read?.level || 0,
+      text: read?.text || espn?.text || '',
+      source: 'RotoWire',
+    }
+  }
+
+  /** RotoWire's latest on a player (newest first): the headline for everyone, the note and analysis for members. */
+  function newsFor(playerId, { member = false, limit = 3 } = {}) {
+    const list = wh.rw?.news?.get(String(playerId)) || []
+    return list.slice(0, limit).map((n) => ({ id: n.id, at: n.at, headline: n.headline, injury: n.injury, notes: member ? n.notes : null, analysis: member ? n.analysis : null, source: 'RotoWire' }))
+  }
+
   // ---- one game -------------------------------------------------------------------------------
   function game(id) {
     const g = wh.games.get(String(id))
@@ -449,7 +493,7 @@ export function createViews(engine) {
           trends: trendLines({ team: t, form, rows: pts, total: g.odds?.total ?? null, teamTotal: tt, spread }),
           lastFive: s?.lastFive?.[t.id] || null,
           leaders: s?.leaders?.[t.id] || [],
-          injuries: (wh.injuries.get(t.id) || []).map((i) => ({ ...i, severity: injurySeverity(i.status), boosts: boostsFrom(rows, i.athleteId) })),
+          injuries: (wh.allInjuries().get(t.id) || []).map((i) => ({ ...i, severity: injurySeverity(i.status), boosts: boostsFrom(rows, i.athleteId) })),
           implied: g.odds?.total != null && spread != null ? round(g.odds.total / 2 - spread / 2, 1) : null,
         }
       }
@@ -457,7 +501,7 @@ export function createViews(engine) {
       return {
         game: gameCard(g),
         venue: g.venue || s?.venue || null,
-        weather: s?.weather || g.weather || null,
+        weather: gameWeather(g, s),
         odds: s?.odds || g.odds || null,
         predictor: s?.predictor || null,
         home: side(g.home),
@@ -634,6 +678,8 @@ export function createViews(engine) {
         player: { id: p.id, name: p.name, short: p.short, pos: p.pos, jersey: p.jersey, headshot: p.headshot, teamId: p.teamId, team: team && { id: team.id, abbr: team.abbr, name: team.name, logo: team.logo, color: team.color } },
         injury: wh.injuryOf(p.id),
         status: statusOf(p.id),
+        // this week's practice days (RotoWire, NFL)
+        practice: wh.practiceOf?.(p.id) || null,
         next: g ? gameCard(g) : null,
         props: rows.map(card),
         markets: [...markets],
@@ -827,5 +873,5 @@ export function createViews(engine) {
     })
   }
 
-  return { ctx, allRows, strip, home, best, usage, props, game, liveGame, live, trackerDiff, track, findProp, prop, player, search, dvp, rankings, teamProps, propContext, card, lockRows, lock, builderRows, build, h2h, statusOf, statuses }
+  return { ctx, allRows, strip, home, best, usage, props, game, liveGame, live, trackerDiff, track, findProp, prop, player, search, dvp, rankings, teamProps, propContext, card, lockRows, lock, builderRows, build, h2h, statusOf, statuses, newsFor }
 }

@@ -14,6 +14,7 @@ import { Headshot, TeamLogo, logoFor } from '../ui/Img.jsx'
 import { HitChart } from '../ui/HitChart.jsx'
 import { PropRow } from '../ui/PropRow.jsx'
 import { ReadFeed, UsageFeed } from '../ui/ReadFeed.jsx'
+import { PlayerNews, practiceLine } from '../ui/PlayerNews.jsx'
 import { AskApex } from '../ui/AskApex.jsx'
 import { Locked } from '../ui/Locked.jsx'
 import { ProTeaser } from '../ui/ProTeaser.jsx'
@@ -126,6 +127,7 @@ export function PropPage() {
               </p>
             )
           )}
+          {p.practice?.length > 0 && <p className={`prop-head__prac is-${p.practice[p.practice.length - 1].status}`}>Practice this week: {practiceLine(p.practice)}</p>}
         </div>
       </header>
 
@@ -222,6 +224,7 @@ export function PropPage() {
           <HitChart games={games} line={p.line} side={p.side} oneSided={p.oneSided} label={curW?.label} height={230} />
           {p.notes ? <ReadFeed p={p} /> : <OldNotes p={p} />}
           {p.kind === 'player' && sport === 'nfl' && <Usage sport={sport} id={p.id} />}
+          {p.kind === 'player' && <PlayerNews sport={sport} playerId={p.playerId} name={p.short || p.name} />}
           <ProTeaser />
           <Helpful about={`${sport}:${p.id}`} />
         </div>

@@ -14,6 +14,7 @@ import { createTicker } from './ticker.js'
 import { createSignals } from './signals.js'
 import { createNews } from './news.js'
 import { createTendencies } from './tendencies/index.js'
+import { buildOverlay } from '../rotowire/apply.js'
 import { createStore } from '../lib/store.js'
 import { createViews } from './services/views.js'
 import { log, errText } from '../lib/log.js'
@@ -39,7 +40,13 @@ export function oddsLeagues(env = process.env) {
   return raw.split(',').map((s) => s.trim()).filter((s) => ODDS_SPORTS[s])
 }
 
-export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl', oddsApiKey = oddsKeys().join(','), now = () => Date.now(), backfillBatch, tendencies: tendSource = null } = {}) {
+/** The day of the week in US Eastern time, 0 = Sunday (when NFL practice reports come out). */
+export function etWeekday(ms) {
+  const d = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' }).format(new Date(ms))
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(d)
+}
+
+export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl', oddsApiKey = oddsKeys().join(','), now = () => Date.now(), backfillBatch, tendencies: tendSource = null, rotowire = null } = {}) {
   const S = sportOf(sport)
   const NS = S.key // store namespace: 'nfl' stays where it always was
   const espn = createEspnClient({ http, sport: S.espn.sport, league: S.espn.league, fam: S.fam, headshots: S.headshots })
@@ -56,6 +63,8 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   const running = new Map() // task -> promise (single flight)
   // the second layer: usage and coaching tendencies from nflverse (the NFL only)
   const tend = S.key === 'nfl' && tendSource ? createTendencies({ source: tendSource, store, now }) : null
+  // RotoWire (when its key is set): injury and practice reports, inactives, weather, projections, news
+  const rw = rotowire ? rotowire.league(S.key) : null
 
   // ---- helpers -----------------------------------------------------------------------------
   const games = () => [...wh.games.values()]
@@ -258,6 +267,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
       }
     }
     wh.at.rosters = now()
+    applyRotowire()
   }
 
   async function schedulesTask() {
@@ -285,7 +295,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     const playing = new Set(games().flatMap((g) => [g.home?.id, g.away?.id]))
     // soccer's lines come from the logs themselves: everyone on the teams playing is wanted
     if (S.fam.MODEL_LINES) for (const p of wh.players.values()) if (playing.has(p.teamId) && p.active !== false) ids.add(p.id)
-    for (const [tid, list] of wh.injuries) {
+    for (const [tid, list] of wh.allInjuries()) {
       if (!playing.has(tid)) continue
       for (const i of list) if (S.fam.KEY_POSITIONS.includes(i.pos)) ids.add(i.athleteId)
     }
@@ -475,6 +485,33 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
     ticker: { run: () => engine.ticker?.tick(), every: () => (hub?.hasSubscribers?.('ticker') ? 30_000 : 3 * MIN), runAtStart: false },
     // usage and coaching tendencies (nflverse), rebuilt twice a day; the props read them again
     tendencies: { run: () => tendenciesTask(), every: () => (tend ? HOUR : 24 * HOUR) },
+    // RotoWire's feeds, each on its own clock (the layer knows which are due)
+    rotowire: { run: () => rotowireTask(), every: () => (rw ? MIN : 24 * HOUR) },
+  }
+
+  /** What RotoWire's polling needs to know about the slate. */
+  function rwInfo() {
+    const t = now()
+    return { now: t, kickoffIn: kickoffIn(), live: liveGames().length > 0, games: games().filter((g) => g.status?.state !== 'post').length, week: S.key === 'nfl' && (wh.seasonType === 2 || wh.seasonType == null) ? wh.week : null, dow: etWeekday(t) }
+  }
+  async function rotowireTask() {
+    if (!rw) return
+    await rw.refresh(rwInfo())
+    applyRotowire()
+  }
+  // RotoWire's data matched to our players and games again when it or the rosters change
+  let rwApplied = ''
+  function applyRotowire() {
+    if (!rw) return false
+    const sig = `${rw.version()}:${wh.players.size}:${wh.teams.size}:${wh.games.size}:${wh.week}`
+    if (sig === rwApplied) return false
+    rwApplied = sig
+    try {
+      return wh.setRotowire(buildOverlay({ league: S.key, data: rw.data(), players: wh.players.values(), teams: wh.teams.values(), games: games(), now: now() }))
+    } catch (e) {
+      log.warn('rotowire apply failed', { sport: S.key, err: errText(e) })
+      return false
+    }
   }
   async function tendenciesTask() {
     if (!tend || !tend.due(season())) return
@@ -510,8 +547,9 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
   async function bootstrap() {
     // The snapshot remembers when any instance last ran the odds, so this one may not run them
     // for a while; it starts from the prices they saved instead of showing none.
-    const [, saved, T] = await Promise.all([restore(), odds ? odds.cached().catch(() => null) : null, tend ? tend.restore(wh.season || season()) : null])
+    const [, saved, T] = await Promise.all([restore(), odds ? odds.cached().catch(() => null) : null, tend ? tend.restore(wh.season || season()) : null, rw ? rw.restore().catch(() => null) : null])
     if (T) wh.bump()
+    applyRotowire()
     if (saved?.size && !wh.prices.size) {
       wh.prices = saved
       wh.bump()
@@ -544,6 +582,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
       logs: age('logs') > 20_000 && (staleLogs.size > 0 || wantedPlayers().some((p) => !wh.logMeta.get(p)) || age('logs') > 3 * HOUR),
       odds: Boolean(odds) && age('odds') > 30 * MIN,
       tendencies: Boolean(tend?.due(season())),
+      rotowire: Boolean(rw?.due(rwInfo())),
       persist: wh.dirty.size > 0 && age('persist') > 15_000,
       ticker: Boolean(engine.ticker?.due()),
     }
@@ -552,6 +591,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
       if (name === 'persist') wh.at.persist = now()
       runTask(name)
     }
+    applyRotowire()
   }
 
   /**
@@ -679,6 +719,7 @@ export function createEngine({ mode = 'daemon', http, store, hub, sport = 'nfl',
         hub: hub?.stats?.(),
         odds: odds ? odds.status() : { enabled: false },
         tendencies: tend ? tend.status() : undefined,
+        rotowire: rw ? { ...rw.status(), matched: wh.rw.matched || null } : undefined,
         version: wh.version,
       }
     },
